@@ -47,4 +47,42 @@ class UpdaterConfigTest {
 
         assertEquals(tempDir, resolved)
     }
+
+    // -- macOS bundle mode ---------------------------------------------------------------------
+
+    private fun bundleIn(root: Path, endpoint: String?): MacBundle {
+        val bundle = MacBundle(root.resolve("Applications/Recita.app"))
+        Files.createDirectories(bundle.resources)
+        if (endpoint != null) Files.writeString(bundle.propertiesFile, "endpoint=$endpoint\n")
+        return bundle
+    }
+
+    @Test
+    fun `bundle mode installs into Application Support`(@TempDir tempDir: Path) {
+        val bundle = bundleIn(tempDir, null)
+        val home = tempDir.resolve("home")
+
+        assertEquals(
+            home.resolve("Library/Application Support/Recita"),
+            UpdaterConfig.resolveInstallDir(emptyArray(), bundle, home),
+        )
+        assertEquals(tempDir, UpdaterConfig.resolveInstallDir(arrayOf("--install-dir=$tempDir"), bundle, home), "CLI wins")
+    }
+
+    @Test
+    fun `bundle mode reads the endpoint from the bundle, not the install dir`(@TempDir tempDir: Path) {
+        val bundle = bundleIn(tempDir, "http://from-bundle/api/version/latest")
+        val install = Files.createDirectories(tempDir.resolve("support"))
+        Files.writeString(install.resolve("updater.properties"), "endpoint=http://from-install-dir\n")
+
+        assertEquals("http://from-bundle/api/version/latest", UpdaterConfig.resolveEndpoint(install, emptyArray(), bundle))
+        assertEquals("http://cli", UpdaterConfig.resolveEndpoint(install, arrayOf("--endpoint=http://cli"), bundle), "CLI wins")
+        assertNull(UpdaterConfig.resolveEndpoint(install, emptyArray(), bundleIn(tempDir.resolve("other"), null)))
+    }
+
+    @Test
+    fun `post bundle swap flag is recognised`() {
+        assertEquals(true, UpdaterConfig.isPostBundleSwap(arrayOf("--post-bundle-swap")))
+        assertEquals(false, UpdaterConfig.isPostBundleSwap(emptyArray()))
+    }
 }

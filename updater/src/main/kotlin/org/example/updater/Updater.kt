@@ -2,6 +2,7 @@ package org.example.updater
 
 import kotlinx.serialization.json.Json
 import org.example.shared.model.AppVersion
+import org.example.shared.model.ComponentDescriptor
 import org.example.updater.model.InstalledState
 import org.example.updater.model.MarkedComponent
 import org.example.updater.model.UpdateMarker
@@ -15,6 +16,14 @@ import java.time.Instant
  *
  * A release is a set of components; only those whose artifact checksum differs from what the
  * ledger recorded are fetched, so a release that only changes ffmpeg does not re-download the app.
+ * A component whose descriptor carries a `version` is compared by that version instead (the
+ * non-reproducible macOS bundle); its checksum still verifies the download.
+ *
+ * **macOS bundle mode** ([bundleMode] non-null): the special target `@bundle` is the running
+ * `.app`. A release that needs it while the bundle cannot be written is skipped entirely. After a
+ * bundle swap — or a recovery that restored the previous bundle — the updater relaunches through
+ * the bundle on disk ([BundleInstaller.relaunch]) instead of launching the app itself, so the
+ * matching updater finishes the start-up.
  *
  * Two rules shape everything here:
  *
@@ -34,13 +43,47 @@ class Updater(
     private val stateStore: InstalledStateStore = InstalledStateStore(layout.stateFile, log),
     private val now: () -> Instant = Instant::now,
     private val usableSpace: (Path) -> Long = { Files.getFileStore(it).usableSpace },
+    private val bundleMode: BundleMode? = null,
+    /** Runs after recovery and before the version check (bundle mode: [BundleSeeder]). Failures
+     * are logged and never stop the launch. */
+    private val afterRecovery: () -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val bundleRoot: Path? get() = bundleMode?.bundle?.root
 
+    /**
+     * Ends in exactly one of: [launcher] launched, or the bundle relaunched (bundle mode only, and
+     * only when that relaunch actually started — otherwise [launcher] still runs).
+     */
     fun run() {
-        recoverFromPreviousRun()
-        planUpdate()?.let { applyUpdate(it) }
+        val restoredBundle = recoverFromPreviousRun()
+        if (restoredBundle && relaunchBundle(emptyList())) return
+        runCatching { afterRecovery() }.onFailure { log.error("Start-up step after recovery failed", it) }
+        val swappedBundle = planUpdate()?.let { applyUpdate(it) } ?: false
+        if (swappedBundle && relaunchBundle(listOf(UpdaterConfig.POST_BUNDLE_SWAP_ARG))) return
         launcher.launch(layout)
+    }
+
+    private fun relaunchBundle(args: List<String>): Boolean {
+        val mode = bundleMode ?: return false
+        log.info("Relaunching through ${mode.bundle.root}")
+        val started = runCatching { mode.installer.relaunch(mode.bundle, args) }
+            .onFailure { log.error("Relaunch through the bundle failed", it) }
+            .getOrDefault(false)
+        if (!started) log.warn("Could not relaunch through the bundle; launching the app directly")
+        return started
+    }
+
+    /** Where [target]'s backup lives: `.<name>.backup` beside the bundle, else `<target>.backup`. */
+    private fun backupFor(targetSpec: String, target: Path): Path =
+        if (targetSpec == ComponentTarget.BUNDLE) bundleMode!!.bundle.backup else replacer.backupPathFor(target)
+
+    /** The descriptor's version, if it is a usable identity token. */
+    private fun identityVersion(descriptor: ComponentDescriptor): String? {
+        val version = descriptor.version ?: return null
+        if (ComponentDescriptor.VERSION_PATTERN.matches(version)) return version
+        log.warn("Component '${descriptor.id}' has a malformed version; comparing its checksum instead")
+        return null
     }
 
     // -- recovery ---------------------------------------------------------------------------
@@ -51,29 +94,53 @@ class Updater(
      * The marker is written *before* the first swap, so its presence means "an apply was in
      * flight" — covering both a swap that finished but was never confirmed by a launch, and one
      * that died partway. Both want the same remedy.
+     *
+     * Returns true when the previous bundle was restored (bundle mode), i.e. the bundle on disk is
+     * no longer the one this process was started from.
      */
-    private fun recoverFromPreviousRun() {
+    private fun recoverFromPreviousRun(): Boolean {
         // Nothing half-downloaded may survive a run boundary.
         runCatching { replacer.discard(layout.stagingDir) }
+        bundleMode?.let { mode -> runCatching { mode.installer.cleanup(mode.bundle) } }
+        var restoredBundle = false
 
         val marker = readMarker()
         var state = stateStore.load()
         var restoredAny = false
 
         for (marked in recoverableComponents(marker, state)) {
-            val target = ComponentTarget.resolve(layout.installDir, marked.target) ?: continue
-            val backup = replacer.backupPathFor(target)
+            val target = ComponentTarget.resolve(layout.installDir, marked.target, bundleRoot) ?: continue
+            val isBundle = marked.target == ComponentTarget.BUNDLE
+            val backup = backupFor(marked.target, target)
             val namedByMarker = marker?.components?.any { it.target == marked.target } == true
             when (BackupDecision.decide(namedByMarker, Files.exists(backup))) {
                 StartupRecoveryAction.RESTORE_BACKUP -> {
                     log.warn("Unconfirmed apply of ${marked.id}: restoring ${marked.target}")
-                    replacer.restore(target, backup)
-                    restoredAny = true
-                    state = revertLedger(state, marked)
+                    if (isBundle) {
+                        // The running bundle may live somewhere this user cannot write any more;
+                        // a failed restore must not cost the user their launch.
+                        val ok = runCatching { replacer.restore(target, backup) }
+                            .onFailure { log.error("Could not restore the previous bundle", it) }
+                            .isSuccess
+                        if (ok) {
+                            restoredAny = true
+                            restoredBundle = true
+                            state = revertLedger(state, marked)
+                        }
+                    } else {
+                        replacer.restore(target, backup)
+                        restoredAny = true
+                        state = revertLedger(state, marked)
+                    }
                 }
                 StartupRecoveryAction.DELETE_STALE_BACKUP -> {
                     log.info("Deleting stale backup for ${marked.target} left by a confirmed update")
-                    replacer.discard(backup)
+                    if (isBundle) {
+                        runCatching { replacer.discard(backup) }
+                            .onFailure { log.warn("Could not delete the stale bundle backup: ${it.describe()}") }
+                    } else {
+                        replacer.discard(backup)
+                    }
                 }
                 StartupRecoveryAction.NONE -> {
                     // Named by the marker but nothing to restore: the component had no previous
@@ -92,6 +159,7 @@ class Updater(
             stateStore.save(state)
             runCatching { Files.deleteIfExists(layout.markerFile) }
         }
+        return restoredBundle
     }
 
     /** Components recovery should examine: those the marker names, plus any the ledger knows about
@@ -100,7 +168,7 @@ class Updater(
         val fromMarker = marker?.components.orEmpty()
         val fromLedger = state.components
             .filterKeys { id -> fromMarker.none { it.id == id } }
-            .map { (id, c) -> MarkedComponent(id = id, target = c.target, previousChecksum = c.checksum) }
+            .map { (id, c) -> MarkedComponent(id = id, target = c.target, previousChecksum = c.checksum, previousVersion = c.version) }
         // An install predating the ledger knows nothing; `app/` is the only target it can have.
         val legacy = if (fromMarker.isEmpty() && fromLedger.isEmpty()) {
             listOf(MarkedComponent(id = "app", target = "app"))
@@ -111,10 +179,12 @@ class Updater(
     }
 
     private fun revertLedger(state: InstalledState, marked: MarkedComponent): InstalledState =
-        if (marked.previousChecksum == null) {
+        if (!marked.wasInstalled) {
             state.copy(components = state.components - marked.id)
         } else {
-            state.withComponent(marked.id, marked.target, marked.previousChecksum, now().toString())
+            state.withComponent(
+                marked.id, marked.target, marked.previousChecksum.orEmpty(), now().toString(), marked.previousVersion,
+            )
         }
 
     // -- planning ---------------------------------------------------------------------------
@@ -144,7 +214,7 @@ class Updater(
 
         val planned = mutableListOf<PlannedComponent>()
         for (descriptor in response.components) {
-            val target = ComponentTarget.resolve(layout.installDir, descriptor.target)
+            val target = ComponentTarget.resolve(layout.installDir, descriptor.target, bundleRoot)
             if (target == null) {
                 // Abort the whole release rather than apply part of it: a rejected component may
                 // be exactly the one the others depend on.
@@ -152,13 +222,20 @@ class Updater(
                     "'${descriptor.target}' for component '${descriptor.id}'; ignoring the release")
                 return null
             }
-            val current = state.checksumOf(descriptor.id)
-            if (current == descriptor.checksum && Files.isDirectory(target)) continue
+            val installedEntry = state.components[descriptor.id]
+            val version = identityVersion(descriptor)
+            val upToDate = if (version != null) {
+                installedEntry?.version == version
+            } else {
+                installedEntry?.checksum == descriptor.checksum
+            }
+            if (upToDate && Files.isDirectory(target)) continue
             planned += PlannedComponent(
                 descriptor = descriptor,
                 target = target,
-                backup = replacer.backupPathFor(target),
-                previousChecksum = current,
+                backup = backupFor(descriptor.target, target),
+                previousChecksum = installedEntry?.checksum,
+                previousVersion = installedEntry?.version,
             )
         }
 
@@ -166,32 +243,54 @@ class Updater(
             log.info("Release ${response.release} matches what is installed; nothing to download")
             return null
         }
-        // `app` last: if a swap fails it is the component most likely to be needed to launch at all.
-        return UpdatePlan(response.release, planned.sortedBy { it.id == "app" })
+        if (planned.any { it.isBundle }) {
+            // Only reachable in bundle mode: ComponentTarget rejects @bundle otherwise.
+            val mode = bundleMode!!
+            val blocker = mode.bundle.replaceBlocker(mode.isWritable)
+            if (blocker != null) {
+                // All or nothing: an app.jar built for a newer bundle must not land without it.
+                log.warn("Release ${response.release} needs a bundle update but $blocker; skipping the whole release")
+                return null
+            }
+        }
+        // The bundle first, `app` last: if a swap fails, `app` is the component most likely to be
+        // needed to launch at all.
+        return UpdatePlan(
+            response.release,
+            planned.sortedBy { when { it.isBundle -> 0; it.id == "app" -> 2; else -> 1 } },
+        )
     }
 
     // -- applying ---------------------------------------------------------------------------
 
-    private fun applyUpdate(plan: UpdatePlan) {
+    /** Returns true when the bundle was swapped (bundle mode), i.e. the caller must relaunch. */
+    private fun applyUpdate(plan: UpdatePlan): Boolean {
         val names = plan.components.joinToString(", ") { it.id }
         log.info("Release ${plan.release}: updating $names")
 
         val free = runCatching { usableSpace(layout.installDir) }.getOrDefault(Long.MAX_VALUE)
         if (free < REQUIRED_FREE_BYTES) {
             log.error("Only $free bytes free at ${layout.installDir}; need $REQUIRED_FREE_BYTES. Skipping the update")
-            return
+            return false
         }
 
+        val stagedBundle = mutableMapOf<String, Path>()
         try {
-            if (!acquire(plan)) return
-            commit(plan)
+            if (!acquire(plan, stagedBundle)) return false
+            return commit(plan, stagedBundle) && plan.components.any { it.isBundle }
         } finally {
             runCatching { replacer.discard(layout.stagingDir) }
+            if (plan.components.any { it.isBundle }) {
+                bundleMode?.let { mode -> runCatching { mode.installer.cleanup(mode.bundle) } }
+            }
         }
     }
 
-    /** Downloads and verifies every payload. Nothing is swapped until this returns true. */
-    private fun acquire(plan: UpdatePlan): Boolean {
+    /**
+     * Downloads and verifies every payload — and, for the bundle, extracts and signature-checks it
+     * into [stagedBundle]. Nothing is swapped until this returns true.
+     */
+    private fun acquire(plan: UpdatePlan, stagedBundle: MutableMap<String, Path>): Boolean {
         Files.createDirectories(layout.stagingDir)
         for (component in plan.components) {
             val payload = layout.stagingDir.resolve(component.payloadName)
@@ -204,12 +303,21 @@ class Updater(
                 log.warn("Checksum mismatch for ${component.id}; applying nothing")
                 return false
             }
+            if (component.isBundle) {
+                val mode = bundleMode!!
+                val staged = mode.installer.prepare(payload, mode.bundle)
+                if (staged == null) {
+                    log.warn("The new bundle failed verification; applying nothing")
+                    return false
+                }
+                stagedBundle[component.id] = staged
+            }
         }
         return true
     }
 
-    /** Swaps every component, rolling all of them back if any one fails. */
-    private fun commit(plan: UpdatePlan) {
+    /** Swaps every component, rolling all of them back if any one fails. True on success. */
+    private fun commit(plan: UpdatePlan, stagedBundle: Map<String, Path>): Boolean {
         writeMarker(plan)
         val swapped = mutableListOf<Pair<PlannedComponent, Boolean>>() // component to hadPrevious
         // The component being swapped right now is not yet in `swapped`, but its directory has
@@ -220,7 +328,13 @@ class Updater(
             for (component in plan.components) {
                 val hadPrevious = replacer.moveAside(component.target, component.backup)
                 inFlight = component to hadPrevious
-                replacer.install(component.target, layout.stagingDir.resolve(component.payloadName))
+                if (component.isBundle) {
+                    val staged = stagedBundle[component.id] ?: throw IOException("bundle ${component.id} was not staged")
+                    val mode = bundleMode!!
+                    mode.installer.install(staged, mode.bundle)
+                } else {
+                    replacer.install(component.target, layout.stagingDir.resolve(component.payloadName))
+                }
                 swapped += component to hadPrevious
                 inFlight = null
             }
@@ -228,16 +342,20 @@ class Updater(
             log.error("Swap of release ${plan.release} failed; rolling back", e)
             rollback(listOfNotNull(inFlight) + swapped.asReversed())
             runCatching { Files.deleteIfExists(layout.markerFile) }
-            return
+            return false
         }
 
         var state = stateStore.load().copy(release = plan.release)
         val at = now().toString()
         for ((component, _) in swapped) {
-            state = state.withComponent(component.id, component.descriptor.target, component.descriptor.checksum, at)
+            state = state.withComponent(
+                component.id, component.descriptor.target, component.descriptor.checksum, at,
+                identityVersion(component.descriptor),
+            )
         }
         stateStore.save(state)
         log.info("Release ${plan.release} applied; awaiting confirmed launch")
+        return true
     }
 
     /** [order] is already the order to undo in: the in-flight component first, then the completed
@@ -275,7 +393,7 @@ class Updater(
             appliedAt = now().toString(),
             previousRelease = stateStore.load().release,
             components = plan.components.map {
-                MarkedComponent(it.id, it.descriptor.target, it.previousChecksum)
+                MarkedComponent(it.id, it.descriptor.target, it.previousChecksum, it.previousVersion)
             },
         )
         Files.writeString(layout.markerFile, json.encodeToString(UpdateMarker.serializer(), marker))

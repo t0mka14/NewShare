@@ -77,10 +77,17 @@ A release is a set of components, each one zip whose contents *are* its target d
 | `runtime` | `runtime` | rarely |
 | `ffmpeg` | `native/ffmpeg/<platform>` | rarely |
 
-There are deliberately **no per-component versions**. The `checksum` already identifies an
-artifact exactly, and the updater records it in `installed.json` at install time, so "is this
-stale?" is one string comparison — with no versioning scheme to invent for pieces that share none
-(the JDK, ffmpeg's `7.1-1.5.11`, and the app).
+By default the **`checksum` is the identity**. It identifies an artifact exactly, and the updater
+records it in `installed.json` at install time, so "is this stale?" is one string comparison — with
+no versioning scheme to invent for pieces that share none (the JDK, ffmpeg's `7.1-1.5.11`, and the app).
+
+The one exception is an optional descriptor **`version`** (an opaque token matching
+`^[A-Za-z0-9._-]{1,64}$`, compared for equality only). It exists for artifacts that are not
+reproducible — the signed macOS bundle zip changes bytes on every build — so checksum identity would
+re-download them every release. When a descriptor carries a valid `version`, the ledger's `version`
+is compared instead of its checksum. The checksum still verifies the download, and the ledger records
+both. A malformed `version` is ignored with a warning (checksum identity applies). Manifests,
+ledgers and markers without versions decode unchanged.
 
 Consequences worth knowing:
 
@@ -165,6 +172,57 @@ low:
   whose resolved URL is not http/https is skipped with a log line. Downloader and ledger only ever
   see absolute URLs.
 
+## macOS bundle mode
+
+When the updater is the main executable of an app bundle (`<X>.app/Contents/MacOS/<exe>` on macOS,
+detected by `MacBundle.detect` from `ProcessProperties.getExecutableName()` in the native image, or
+`ProcessHandle` on a JVM), it runs in **bundle mode**. Anywhere else, nothing below applies and
+Windows/Linux behaviour is unchanged.
+
+```
+Recita.app/Contents/{MacOS/recita, runtime/, native/ffmpeg/, Resources/{sami.icns, updater.properties,
+                     seed/{app/, installed.json}}}
+~/Library/Application Support/Recita/   = install dir = the app's user.dir (app/, data/, installed.json, ...)
+```
+
+- **Configuration**: the install dir is `~/Library/Application Support/Recita` (created if missing),
+  and the endpoint comes from `<bundle>/Contents/Resources/updater.properties`. `--install-dir=` and
+  `--endpoint=` still win.
+- **Seeding** (`BundleSeeder`, run by `Updater` *after* recovery, before the version check): if
+  `<support>/app/app.jar` is missing, or the bundle's `seed/app/version.json` is strictly newer than
+  the installed `app/version.json`, `seed/app` is copied in (into `app.seeding/`, then renamed into place).
+  An unreadable version on either side never replaces an existing app (`SeedDecision`, never downgrade).
+  Ledger merge (`SeedLedgerMerge`): `@bundle` entries always follow the running bundle's seed entry.
+  The `app` entry and the release are taken only when the app was seeded, and the release never moves
+  backwards. Other seed entries are ignored. In the seed ledger, `checksum`/`installedAt` are optional.
+- **`@bundle` target**: `ComponentTarget` resolves the special target `@bundle` to the running
+  bundle's root, and only in bundle mode. Outside it, and for every other `@…` target, the release
+  is rejected. The bundle is compared by `version`.
+- **Skip the whole release**: if the plan needs `@bundle` but the bundle is translocated
+  (`/AppTranslocation/` in its path) or its folder or the bundle itself isn't writable, nothing is
+  downloaded or applied. This is logged, the release is not blacklisted, and the installed app launches.
+- **Bundle swap** (`BundleInstaller` / `DittoBundleInstaller`): after the SHA-256 check, the zip is
+  extracted with `/usr/bin/ditto -x -k` into `.<name>.staging` beside the bundle (never
+  `java.util.zip`, which loses symlinks, modes and signatures). It must contain exactly one `*.app`
+  with `Contents/Info.plist`, and `codesign --verify --deep --strict` must pass. If the current
+  bundle has a TeamIdentifier (`codesign -dv`), the new one must have the same. A failure to read the
+  current signature fails closed. All of this happens before the marker is written. The swap then
+  renames the bundle to `.<name>.backup` and moves the new one into place. The marker, rollback and
+  recovery are the same as for every other component. The marker records `previousVersion` too, so a
+  restore reverts the ledger's version.
+- **Relaunch**: after a successful bundle swap the updater runs
+  `/usr/bin/open -n <bundle> --args --post-bundle-swap` and exits without launching java. The new
+  bundle's updater sees `--post-bundle-swap` and only launches: the marker is still waiting for the
+  app's confirmation. If a later run's recovery restores the previous bundle, it relaunches through
+  the restored bundle with `open -n` too. If `open` fails, the app is launched directly.
+- **Launch** (`MacExecLauncher`): `chdir(<support>)` and then `execv(<bundle>/Contents/runtime/bin/java,
+  -Xdock:name=Recita -Xdock:icon=<bundle>/Contents/Resources/sami.icns
+  -Dshare.ffmpeg.path=<bundle>/Contents/native/ffmpeg --enable-native-access=ALL-UNNAMED -jar
+  <support>/app/app.jar)`, through GraalVM `@CFunction` bindings (`updater/src/main/java/.../mac/MacExec.java`).
+  This is tried only in a native image on macOS. If execv returns, the same command is started as a
+  child process with the same working directory. The bindings are `@Platforms(DARWIN)` behind a
+  build-time-folded `Platform.includedIn(DARWIN)`, so Windows and Linux images never link them.
+
 ## Why `java.net.http` instead of Ktor
 
 `:updater` is a candidate for native-image packaging later (§9 mentions GraalVM native-image
@@ -191,8 +249,13 @@ dependency is `kotlinx-serialization-json`, needed to decode `VersionCheckRespon
 selection, no process actually spawned), `HttpVersionFetcherTest` (JSON parsing against a real
 loopback `com.sun.net.httpserver.HttpServer` — no mocking framework, no external network),
 `UpdaterConfigTest`, and `UpdaterTest` (the full flow end-to-end through `FakeAppLauncher` /
-`FakeDownloader`, real filesystem operations against `@TempDir`). `AppVersionTest` (parsing,
-comparison, malformed-version handling) lives in `:shared` next to the model.
+`FakeDownloader`, real filesystem operations against `@TempDir`). Bundle mode: `MacBundleTest`
+(detection, translocation, writability, launch command, seed decision table), `BundleSeederTest`,
+`ComponentTargetTest`, `UpdaterBundleModeTest` (version identity, skip-whole-release, swap,
+rollback, recovery through `FakeBundleInstaller`), `DittoBundleInstallerTest` (scripted
+ditto/codesign/open), `MacExecLauncherTest` (execv fallback) and `LedgerJsonCompatibilityTest`.
+`AppVersionTest` (parsing, comparison, malformed-version handling) and `ComponentDescriptorJsonTest`
+live in `:shared` next to the models.
 
 ```bash
 ./gradlew :updater:test :shared:test
@@ -232,7 +295,8 @@ See `docs/dev/packaging-and-deployment.md` §1b for the full install layout and 
 ## Known gaps / explicitly out of scope here
 
 - **macOS packaging**, and all code signing (Authenticode / macOS notarization), remain untouched.
-  linux-x64 and windows-x64 are built and verified.
+  linux-x64 and windows-x64 are built and verified. Bundle mode (above) is implemented and unit-tested
+  on Linux, but execv, ditto, codesign, `open -n` and translocation have not yet run on a real Mac.
 - **The endpoint is derived from `serverBaseUrl`.** `updater.properties` is generated by `:packaging`
   as `-PupdateEndpoint` if given, else `${serverBaseUrl}/api/version/latest` (root `serverBaseUrl`
   property, default the test container `http://192.168.122.183:10001`; plain HTTP, no auth there).

@@ -12,8 +12,11 @@ data class PlannedComponent(
     /** What the ledger recorded before this run, so a failed launch can revert the ledger too.
      * Null when this component was not installed before. */
     val previousChecksum: String?,
+    /** The ledger's version before this run, if it recorded one. */
+    val previousVersion: String? = null,
 ) {
     val id: String get() = descriptor.id
+    val isBundle: Boolean get() = descriptor.target == ComponentTarget.BUNDLE
     val payloadName: String get() = "${descriptor.id}.zip"
 }
 

@@ -34,8 +34,13 @@ data class UpdateMarker(
 @Serializable
 data class MarkedComponent(
     val id: String,
-    /** Install-dir-relative. */
+    /** Install-dir-relative, or the special `@bundle` (see [org.example.updater.ComponentTarget]). */
     val target: String,
     /** The ledger's checksum for this component before the swap; null if it was not installed. */
     val previousChecksum: String? = null,
-)
+    /** The ledger's version for this component before the swap, if it recorded one. */
+    val previousVersion: String? = null,
+) {
+    /** Whether the ledger knew this component before the swap. */
+    val wasInstalled: Boolean get() = previousChecksum != null || previousVersion != null
+}

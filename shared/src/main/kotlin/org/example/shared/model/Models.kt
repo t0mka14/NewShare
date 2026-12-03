@@ -60,10 +60,15 @@ data class VersionCheckResponse(
 /**
  * One replaceable piece of the install.
  *
- * There is deliberately **no version field**: [checksum] already identifies the artifact exactly,
- * and the updater records it at install time, so "is this stale?" is one string comparison with no
- * version semantics to get wrong. It also sidesteps the fact that the pieces have no common
- * versioning scheme — the JDK, ffmpeg (`7.1-1.5.11`) and the app share no comparable format.
+ * By default [checksum] is the identity: it identifies the artifact exactly and the updater records
+ * it at install time, so "is this stale?" is one string comparison with no version semantics to get
+ * wrong (the JDK, ffmpeg `7.1-1.5.11` and the app share no comparable format).
+ *
+ * [version] is the exception, for artifacts that are **not reproducible** — the signed macOS
+ * `Recita.app` bundle zip differs byte-for-byte on every build even when nothing inside changed, so
+ * checksum identity would re-download it (and, unsigned, re-trigger the mic/camera prompts) on
+ * every release. When present it replaces the checksum as the identity; it is an opaque token
+ * compared for equality only, never ordered. The checksum still verifies the download.
  */
 @Serializable
 data class ComponentDescriptor(
@@ -73,9 +78,19 @@ data class ComponentDescriptor(
      * Validated by the updater before use — it is a path from the network. */
     val target: String,
     val url: String,
-    /** SHA-256 of the artifact at [url], lowercase hex. Both the integrity check and the identity. */
+    /** SHA-256 of the artifact at [url], lowercase hex. Always the integrity check; also the
+     * identity unless [version] is set. */
     val checksum: String,
-)
+    /** Opaque identity token (`^[A-Za-z0-9._-]{1,64}$`, the backend drops anything else). Absent in
+     * every manifest that predates it, hence the default: old JSON decodes unchanged, and with the
+     * default `encodeDefaults = false` a null is not written back out either. */
+    val version: String? = null,
+) {
+    companion object {
+        /** The shape the backend passes through; anything else is ignored by the updater. */
+        val VERSION_PATTERN = Regex("""^[A-Za-z0-9._-]{1,64}$""")
+    }
+}
 
 /**
  * On-disk `app/version.json` written inside the update package and read by the updater to know

@@ -20,8 +20,20 @@ object ComponentTarget {
         "updater.properties", "update_pending.json", "installed.json", "updater.log", "update-staging",
     )
 
-    /** Returns the absolute target, or null when the descriptor must be rejected. */
-    fun resolve(installDir: Path, target: String): Path? {
+    /** The one target that is not install-dir-relative: the running macOS `.app` bundle. */
+    const val BUNDLE = "@bundle"
+
+    /**
+     * Returns the absolute target, or null when the descriptor must be rejected.
+     *
+     * [bundleRoot] is the running `.app` when the updater is in macOS bundle mode, else null. It is
+     * derived from the updater's own executable path, never from the network, so `@bundle` can only
+     * ever name that one directory — and outside bundle mode it names nothing and is rejected.
+     * Every other `@`-prefixed target is reserved and rejected too.
+     */
+    fun resolve(installDir: Path, target: String, bundleRoot: Path? = null): Path? {
+        if (target == BUNDLE) return bundleRoot
+        if (target.startsWith("@")) return null
         if (target.isBlank()) return null
         val raw = runCatching { Path.of(target) }.getOrNull() ?: return null
         if (raw.isAbsolute || raw.root != null) return null

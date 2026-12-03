@@ -22,15 +22,20 @@ class ProcessAppLauncher(private val log: UpdaterLog) : AppLauncher {
         val javaExecutable = resolveJavaExecutable(layout.runtimeDir, isWindows, System.getProperty("java.home"), log)
         val appJar = layout.appDir.resolve("app.jar")
         log.info("Launching $javaExecutable -jar $appJar")
-        ProcessBuilder(javaExecutable.toString(), "-jar", appJar.toString())
-            .directory(layout.installDir.toFile())
-            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-            .redirectError(ProcessBuilder.Redirect.DISCARD)
-            .start()
-        // Deliberately not waiting on the process — the updater's job ends here (§9 pt 3).
+        start(listOf(javaExecutable.toString(), "-jar", appJar.toString()), layout.installDir)
     }
 
     companion object {
+        /** Starts [command] in [workingDir] with output discarded. Deliberately not waiting on the
+         * process — the updater's job ends here (§9 pt 3). */
+        fun start(command: List<String>, workingDir: Path) {
+            ProcessBuilder(command)
+                .directory(workingDir.toFile())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        }
+
         /** Pure path-selection logic, factored out so it's unit-testable without spawning a
          * process. [javaHome] is nullable because in a GraalVM native image — which is how this
          * updater actually ships (§9) — there is no `java.home` system property at all. */
