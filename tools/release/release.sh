@@ -64,7 +64,7 @@ ssh_cmd=(ssh -o BatchMode=yes -o ServerAliveInterval=10 "$HOST")
 tmp_body="$(mktemp)"; trap 'rm -f "$tmp_body"' EXIT
 # Exactly what a release consists of. Only these are uploaded, so a stale file left in the build
 # directory (say an install-*.tar.gz from another host) can never become downloadable.
-ARTIFACTS=(app.zip "runtime-$PLATFORM.zip" "ffmpeg-$PLATFORM.zip" "$BUNDLE" "manifest-$PLATFORM.json")
+ARTIFACTS=("app-$PLATFORM.zip" "runtime-$PLATFORM.zip" "ffmpeg-$PLATFORM.zip" "$BUNDLE" "manifest-$PLATFORM.json")
 
 # Numeric x.y.z comparison: prints -1, 0 or 1.
 vcmp() { python -c 'import sys; a,b=(tuple(map(int,v.split("."))) for v in sys.argv[1:3]); print((a>b)-(a<b))' "$1" "$2"; }
@@ -113,14 +113,14 @@ done
 
 # The server URL is baked in at build time, so a test build must never be published by mistake:
 # check both places it ends up against --server.
-python - "$out" "$SERVER" "$version" "$BUNDLE" <<'EOF' || die "build does not match --server/version (rebuild without --no-build?)"
+python - "$out" "$SERVER" "$version" "$BUNDLE" "$PLATFORM" <<'EOF' || die "build does not match --server/version (rebuild without --no-build?)"
 import io, json, sys, zipfile
-out, server, version, bundle = sys.argv[1:5]
+out, server, version, bundle, platform = sys.argv[1:6]
 with zipfile.ZipFile(f"{out}/{bundle}") as z:
     props = z.read("updater.properties").decode()
     endpoint = next(l.split("=", 1)[1].strip() for l in props.splitlines() if l.startswith("endpoint="))
     installed = json.loads(z.read("installed.json"))
-with zipfile.ZipFile(f"{out}/app.zip") as z:
+with zipfile.ZipFile(f"{out}/app-{platform}.zip") as z:
     with zipfile.ZipFile(io.BytesIO(z.read("app.jar"))) as jar:
         baked = json.loads(jar.read("org/example/app/server.json"))["serverBaseUrl"]
     app_version = json.loads(z.read("version.json"))["appVersion"]

@@ -85,7 +85,7 @@ stale?" is one string comparison — with no versioning scheme to invent for pie
 Consequences worth knowing:
 
 - **Only stale components are downloaded.** A release that only rebuilds the runtime leaves
-  `app.zip` byte-identical, so the app is not re-fetched. That is why `releaseVersion` is separate
+  `app-<platform>.zip` byte-identical, so the app is not re-fetched. That is why `releaseVersion` is separate
   from `appVersion` in `gradle.properties`: bumping the release alone is what makes such a release
   expressible.
 - **Nothing is swapped until every stale payload is downloaded and verified.** Otherwise an
@@ -160,8 +160,8 @@ low:
 - **Component URLs** may be relative to the version endpoint (the web backend emits
   `download/<v>/<artifact>`). `HttpVersionFetcher` resolves each against the endpoint URI without its
   query string (`URI.resolve`: the last path segment, `latest`, is replaced), so
-  `https://host/koubic/api/version/latest` + `download/1.0.1/app.zip` becomes
-  `https://host/koubic/api/version/download/1.0.1/app.zip`. Absolute URLs pass through; a component
+  `https://host/koubic/api/version/latest` + `download/1.0.1/app-windows-x86_64.zip` becomes
+  `https://host/koubic/api/version/download/1.0.1/app-windows-x86_64.zip`. Absolute URLs pass through; a component
   whose resolved URL is not http/https is skipped with a log line. Downloader and ledger only ever
   see absolute URLs.
 
