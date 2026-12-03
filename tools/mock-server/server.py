@@ -50,6 +50,9 @@ SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 # download route from reading arbitrary files out of the data directory.
 BASE_RELEASE_ASSETS = ("app.zip", "install-recita-linux-x64.tar.gz")
 MANIFEST_GLOB = "manifest-*.json"
+INSTALL_RE = re.compile(r"install-.+\.(zip|tar\.gz|dmg)")
+# Optional component "version"; an invalid value is omitted (component still served), as in the backend.
+COMPONENT_VERSION_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def semver_key(version: str) -> tuple[int, int, int] | None:
@@ -440,6 +443,12 @@ class Store:
             manifests = sorted(directory.glob(MANIFEST_GLOB))
         except OSError:
             return names
+        try:
+            for entry in directory.iterdir():
+                if INSTALL_RE.fullmatch(entry.name) and entry.is_file():
+                    names.add(entry.name)
+        except OSError:
+            pass
         for manifest in manifests:
             names.add(manifest.name)
             try:
@@ -467,12 +476,16 @@ class Store:
                 print(f"{now_iso()} release {version}: dropping component "
                       f"{component.get('id')!r} — {artifact!r} or its .sha256 is missing", flush=True)
                 continue
-            out.append({
+            entry = {
                 "id": component.get("id"),
                 "target": component.get("target"),
                 "url": f"{base_url}/api/version/download/{quote(version)}/{quote(artifact)}",
                 "checksum": checksum,
-            })
+            }
+            comp_version = component.get("version")
+            if isinstance(comp_version, str) and COMPONENT_VERSION_RE.fullmatch(comp_version):
+                entry["version"] = comp_version
+            out.append(entry)
         return out
 
     def release_asset(self, version: str, name: str) -> Path | None:
@@ -1319,6 +1332,33 @@ def selftest() -> int:
         check("url is absolute and points at the download route",
               first["url"] == "http://host:10001/api/version/download/1.0.2/app.zip")
         check("target is carried through", payload["components"][1]["target"] == "runtime")
+        check("component without version has no version key",
+              list(first.keys()) == ["id", "target", "url", "checksum"])
+
+        # 6b. Component version passthrough + .dmg install bundles.
+        d3 = store2.release_dir("1.0.3")
+        d3.mkdir(parents=True)
+        for n in ("app.zip", "rt.zip", "bad.zip", "num.zip"):
+            (d3 / n).write_bytes(b"x")
+            (d3 / (n + ".sha256")).write_text("cc  " + n + "\n")
+        (d3 / "manifest-macos-arm64.json").write_text(json.dumps({"components": [
+            {"id": "app", "target": "app", "artifact": "app.zip"},
+            {"id": "runtime", "target": "runtime", "artifact": "rt.zip", "version": "21.0.4"},
+            {"id": "bad", "target": "runtime", "artifact": "bad.zip", "version": "../x"},
+            {"id": "num", "target": "runtime", "artifact": "num.zip", "version": 21}]}))
+        (d3 / "install-recita-macos-arm64.dmg").write_bytes(b"dmg")
+        (d3 / "other.dmg").write_bytes(b"dmg")
+        (d3 / "install-.dmg").write_bytes(b"dmg")
+        mac, _, _ = build_latest_payload(store2, "macos-arm64", "http://h")
+        by_id = {c["id"]: c for c in mac["components"]}
+        check("valid component version is passed through", by_id["runtime"].get("version") == "21.0.4")
+        check("invalid/non-string version is omitted, component kept",
+              "version" not in by_id["bad"] and "version" not in by_id["num"] and len(by_id) == 4)
+        check("app component stays versionless", "version" not in by_id["app"])
+        check("install-*.dmg is downloadable", store2.release_asset("1.0.3", "install-recita-macos-arm64.dmg") is not None)
+        check("other .dmg names are not", store2.release_asset("1.0.3", "other.dmg") is None)
+        check("install-.dmg is not", store2.release_asset("1.0.3", "install-.dmg") is None)
+        check("traversal .dmg is not", store2.release_asset("1.0.3", "../x.dmg") is None)
 
         empty, status_empty, _ = build_latest_payload(store2, "windows-x86_64", "http://host:10001")
         check("an unknown platform gets no components rather than another platform's",
