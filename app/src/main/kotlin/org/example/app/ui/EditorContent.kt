@@ -298,8 +298,8 @@ private fun EditorPanel(
     val visibleStop = state.visibleStopSample
     val startSample = segment.startSample
     val stopSample = segment.stopSample
-    val positionSample = state.positionSample
     val sampleRate = state.sampleRate
+    val positionSample by rememberSmoothPosition(state.positionSample, state.isPlaying, sampleRate, stopSample)
     val enhanced = state.enhanced
     val selection = state.selection
     val latestState = rememberUpdatedState(state)
@@ -1014,7 +1014,6 @@ private fun EditorControls(
                 ) {
                     ButtonIcon(Icons.Filled.ContentCut)
                     ButtonLabel(localization.resolve("editor.cutSelection"))
-                    ShortcutHint(localization.resolvePlain("editor.shortcut.delete"))
                 }
                 OutlinedButton(
                     onClick = onClearSelection,
@@ -1023,7 +1022,6 @@ private fun EditorControls(
                     modifier = Modifier.testTag(TestTags.Editor.CLEAR_SELECTION_BUTTON),
                 ) {
                     ButtonLabel(localization.resolve("editor.clearSelection"))
-                    ShortcutHint(localization.resolvePlain("editor.shortcut.escape"))
                 }
             }
             Row(
@@ -1087,18 +1085,6 @@ private fun AcceptButton(localization: UiLocalization, onAccept: () -> Unit) {
         ButtonIcon(Icons.Filled.Check)
         ButtonLabel(localization.resolve("action.accept"))
     }
-}
-
-@Composable
-private fun ShortcutHint(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        softWrap = false,
-        modifier = Modifier.padding(start = 8.dp),
-    )
 }
 
 /** Button labels never wrap: the button keeps its intrinsic width and the row wraps instead. */
