@@ -1,2 +1,5 @@
-# Shell scripts must keep LF on Windows checkouts (core.autocrlf=true), or bash fails on .
+# Shell scripts and the gradle wrapper must keep LF on Windows checkouts (core.autocrlf=true),
+# or bash fails on the carriage return. *.bat needs CRLF.
 *.sh text eol=lf
+/gradlew text eol=lf
+*.bat text eol=crlf

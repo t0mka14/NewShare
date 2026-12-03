@@ -37,7 +37,7 @@ class HttpVersionFetcher(
         if (endpoint.contains('?')) "$endpoint&platform=$platform" else "$endpoint?platform=$platform"
 
     /**
-     * The server may give component URLs relative to the version endpoint (`download/1.0.1/app.zip`,
+     * The server may give component URLs relative to the version endpoint (`download/1.0.1/app-<platform>.zip`,
      * so one backend serves several origins). They resolve against the endpoint URI without its
      * query, replacing the last path segment; absolute URLs pass through unchanged. A component
      * whose resolved URL is not http/https (or does not parse) is dropped with a log line.

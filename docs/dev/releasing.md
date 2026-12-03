@@ -31,7 +31,7 @@ gradlew publishWindowsRelease   ssh    /srv/task-protocoller/releases/     recit
   path to the `share_web` container (also reachable internally as `http://192.168.122.183:10001`).
   Publishing to `share_web` therefore publishes to every clinic.
 - The backend reads the releases directory on every request. No restart, no database.
-- A release is three components plus an install bundle: `app-<platform>.zip`, `runtime-windows-x86_64.zip`,
+- A release is three components plus an install bundle: `app-windows-x86_64.zip`, `runtime-windows-x86_64.zip`,
   `ffmpeg-windows-x86_64.zip`, `install-recita-windows-x64.zip`. Clients download only the components
   whose checksum changed. An app-only release costs them about 80 MB.
 
@@ -168,6 +168,13 @@ ssh share_web 'mv /srv/task-protocoller/releases/1.0.2 /srv/task-protocoller/rel
   on, publish a fixed 1.0.3.
 - Do not delete and then re-publish the same number with different bytes. Clients that recorded a
   failed launch of it would still skip it, and the others would never notice the change.
+
+## CI draft releases
+
+Tag builds (`vX.Y.Z`) are built by the CI workflow, which uploads every file to a draft release.
+If that upload fails part-way, the draft is left partial. Delete it by hand
+(`gh release delete vX.Y.Z`) before re-running the workflow, which refuses to overwrite an
+existing release for the tag.
 
 ## Running the script directly
 
