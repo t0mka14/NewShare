@@ -7,7 +7,7 @@
  *
  * Two things come out of `releaseLinuxX64`, in `build/release/<version>/`:
  *
- *  - `app.zip` — the §9 update package. What the updater downloads and `Replacer` unzips.
+ *  - `app-<platform>.zip` — the §9 update package. What the updater downloads and `Replacer` unzips.
  *  - `install-recita-linux-x64.tar.gz` — the whole install layout, for a first-time install on a
  *    machine with no JDK.
  */
@@ -288,7 +288,7 @@ val stageInstallDir = tasks.register<Sync>("stageInstallDir") {
 // --------------------------------------------------------------------------------------
 
 /** A release may bump without the app bumping (a natives-only release), which is exactly what
- * keeps app.zip byte-identical so clients skip re-downloading it. */
+ * keeps app-<platform>.zip byte-identical so clients skip re-downloading it. */
 val releaseVersion: String = providers.gradleProperty("releaseVersion")
     .orElse(provider { project.version.toString() }).get()
 
@@ -318,7 +318,7 @@ fun assertRootEntries(archive: File, mustContain: String, forbiddenPrefix: Strin
 val packageAppZip = tasks.register<Zip>("packageAppZip") {
     group = "recita packaging"
     description = "Builds the §9 update package (app.jar + version.json)."
-    archiveFileName.set("app.zip")
+    archiveFileName.set("app-$platformToken.zip")
     destinationDirectory.set(releaseDir)
     isReproducibleFileOrder = true
     isPreserveFileTimestamps = false
@@ -330,7 +330,7 @@ val packageAppZip = tasks.register<Zip>("packageAppZip") {
             zip.entries().asSequence().map { it.name }.toSortedSet()
         }
         check(entries == sortedSetOf("app.jar", "version.json")) {
-            "app.zip must contain exactly app.jar and version.json at its root " +
+            "app-$platformToken.zip must contain exactly app.jar and version.json at its root " +
                 "(Replacer.unzip resolves entry names straight into <install_dir>/app/), got: $entries"
         }
     }
@@ -496,13 +496,13 @@ requireHost("releaseWindowsX64", "Windows", hostIsWindows)
 
 tasks.register("releaseLinuxX64") {
     group = "recita packaging"
-    description = "Linux host only: builds build/release/<version>/{app.zip,install-recita-linux-x64.tar.gz} + sidecars."
+    description = "Linux host only: builds build/release/<version>/{app-linux-x86_64.zip,install-recita-linux-x64.tar.gz} + sidecars."
     dependsOn(releaseChecksums)
 }
 
 val releaseWindowsX64 = tasks.register("releaseWindowsX64") {
     group = "recita packaging"
-    description = "Windows host only: builds build/release/<version>/{app.zip,install-recita-windows-x64.zip} + sidecars (needs MSVC for recita.exe)."
+    description = "Windows host only: builds build/release/<version>/{app-windows-x86_64.zip,install-recita-windows-x64.zip} + sidecars (needs MSVC for recita.exe)."
     dependsOn(releaseChecksums)
 }
 

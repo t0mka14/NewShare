@@ -55,7 +55,7 @@ A release is a set of independently downloadable **components** plus a manifest,
 
 | Artifact | What it is |
 |---|---|
-| `app.zip` | `app.jar` + `version.json` |
+| `app-<platform>.zip` | `app.jar` + `version.json` |
 | `runtime-linux-x86_64.zip` | The jlink JRE |
 | `ffmpeg-linux-x86_64.zip` | The ffmpeg binary and its shared libraries |
 | `manifest-linux-x86_64.json` | Which components this release has and where each installs. No URLs or checksums — the server owns both. |
@@ -66,7 +66,7 @@ straight into its target directory — an enclosing folder would produce `runtim
 Each packaging task asserts this; it is silent and destructive otherwise.
 
 `appVersion` and `releaseVersion` are separate for one concrete reason: a release that only
-rebuilds the runtime keeps `app.zip` byte-identical, and identical bytes are exactly what lets the
+rebuilds the runtime keeps `app-<platform>.zip` byte-identical, and identical bytes are exactly what lets the
 updater skip re-downloading 77 MB. `releaseVersion` follows `appVersion` unless passed with
 `-PreleaseVersion`, so an app change only needs `-PappVersion`. Pass `-PreleaseVersion` (newer
 than the live release, `appVersion` unchanged) for a runtime- or natives-only release. Never pin it

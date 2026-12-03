@@ -21,8 +21,8 @@ version="${1:?usage: publish.sh <x.y.z>}"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 local_dir="$here/packaging/build/release/$version"
-[[ -f "$local_dir/app.zip" && -f "$local_dir/app.zip.sha256" ]] || {
-  echo "missing $local_dir/app.zip(.sha256)" >&2
+[[ -f "$local_dir/app-$PLATFORM.zip" && -f "$local_dir/app-$PLATFORM.zip.sha256" ]] || {
+  echo "missing $local_dir/app-$PLATFORM.zip(.sha256)" >&2
   echo "build it first: ./gradlew -PappVersion=$version :packaging:releaseLinuxX64" >&2
   exit 2; }
 

@@ -1,0 +1,117 @@
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (x.y.z). Builds Actions artifacts only, no GitHub Release.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SERVER_BASE_URL: https://malenia.feld.cvut.cz/koubic
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Derive and validate version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$EVENT_NAME" == "push" ]]; then V="${REF_NAME#v}"; else V="$INPUT_VERSION"; fi
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version '$V' is not plain x.y.z"; exit 1
+          fi
+          echo "V=$V" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      # GraalVM native-image on Windows needs the MSVC environment (cl.exe, link.exe, SDK paths).
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      # GraalVM 25 Community is auto-provisioned by Gradle's foojay toolchain resolver.
+      - name: Build and test
+        shell: bash
+        run: >
+          ./gradlew --console=plain
+          -PappVersion="$V"
+          -PserverBaseUrl="$SERVER_BASE_URL"
+          :app:test :updater:test :shared:test :packaging:releaseWindowsX64
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-windows-x86_64
+          path: packaging/build/release/${{ env.V }}/
+          if-no-files-found: error
+
+  # INCREMENT 3 ADDS THE `macos` JOB HERE (artifact name `release-macosx-arm64`, same upload
+  # layout), then adds it to `needs:` of the `release` job below. Nothing else in `release`
+  # changes: it downloads every `release-*` artifact, checks for name clashes and flattens them.
+  # Every output file name must carry a platform suffix (e.g. app-macosx-arm64.zip), because the
+  # release job refuses two platform artifacts that contain the same file name.
+
+  release:
+    needs: [windows]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Derive version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          V="${REF_NAME#v}"
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version '$V' is not plain x.y.z"; exit 1
+          fi
+          echo "V=$V" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          path: parts
+
+      - name: Flatten artifacts (fail on duplicate file names)
+        run: |
+          mkdir dist
+          dups=$(find parts -type f -printf '%f\n' | sort | uniq -d)
+          if [[ -n "$dups" ]]; then
+            echo "::error::file names present in more than one platform artifact: $dups"; exit 1
+          fi
+          find parts -type f -exec mv {} dist/ \;
+          ls -l dist
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "v$V" >/dev/null 2>&1; then
+            echo "::error::a release for v$V already exists; refusing to overwrite it"; exit 1
+          fi
+          gh release create "v$V" --draft --verify-tag \
+            --title "Recita $V" \
+            --notes "Recita $V. Draft: publish to the server with tools/release/release.sh $V --from-github." \
+            dist/*

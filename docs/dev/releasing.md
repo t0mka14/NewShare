@@ -31,7 +31,7 @@ gradlew publishWindowsRelease   ssh    /srv/task-protocoller/releases/     recit
   path to the `share_web` container (also reachable internally as `http://192.168.122.183:10001`).
   Publishing to `share_web` therefore publishes to every clinic.
 - The backend reads the releases directory on every request. No restart, no database.
-- A release is three components plus an install bundle: `app.zip`, `runtime-windows-x86_64.zip`,
+- A release is three components plus an install bundle: `app-windows-x86_64.zip`, `runtime-windows-x86_64.zip`,
   `ffmpeg-windows-x86_64.zip`, `install-recita-windows-x64.zip`. Clients download only the components
   whose checksum changed. An app-only release costs them about 80 MB.
 
@@ -64,7 +64,7 @@ Start-Process $exe -Wait -ArgumentList '--quiet','--wait','--norestart','--add',
   anything else, and the pipeline refuses it.
 - **Normal release (the app changed):** pass only `-PappVersion=x.y.z`. The release version follows it.
 - **Runtime- or ffmpeg-only release:** keep `appVersion` and pass `-PreleaseVersion=x.y.z`. Clients then
-  skip re-downloading `app.zip`.
+  skip re-downloading `app-<platform>.zip`.
 - Never set `releaseVersion` in `gradle.properties`. A pinned value silently overrides every
   `-PappVersion` (it once published app 1.0.1 as release 1.0.0).
 - Published versions are immutable. To ship a fix, bump again.
@@ -101,7 +101,7 @@ Expected tail:
 ```
 ==> checking the live endpoint (http://192.168.122.183:10001/api)
 release 1.0.2
-  app: ok  .../api/version/download/1.0.2/app.zip  79775494 bytes
+  app: ok  .../api/version/download/1.0.2/app-windows-x86_64.zip  79775494 bytes
   runtime: ok  ...
   ffmpeg: ok  ...
   install-recita-windows-x64.zip: ok  ...
@@ -117,7 +117,7 @@ From a network that reaches malenia, run:
 curl 'https://malenia.feld.cvut.cz/koubic/api/version/latest?platform=windows-x86_64'
 ```
 
-It must show the new `release`. `url` values are relative (`download/<v>/app.zip`). That is
+It must show the new `release`. `url` values are relative (`download/<v>/app-<platform>.zip`). That is
 intended: the updater resolves them against its endpoint.
 
 ### 5. What happens on clinic PCs
@@ -168,6 +168,13 @@ ssh share_web 'mv /srv/task-protocoller/releases/1.0.2 /srv/task-protocoller/rel
   on, publish a fixed 1.0.3.
 - Do not delete and then re-publish the same number with different bytes. Clients that recorded a
   failed launch of it would still skip it, and the others would never notice the change.
+
+## CI draft releases
+
+Tag builds (`vX.Y.Z`) are built by the CI workflow, which uploads every file to a draft release.
+If that upload fails part-way, the draft is left partial. Delete it by hand
+(`gh release delete vX.Y.Z`) before re-running the workflow, which refuses to overwrite an
+existing release for the tag.
 
 ## Running the script directly
 
