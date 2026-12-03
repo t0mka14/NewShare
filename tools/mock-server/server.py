@@ -48,11 +48,10 @@ SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 # Artifacts every release has regardless of its manifest. The rest are whatever that release's
 # manifest-<platform>.json declares — see Store.release_asset_names, which is what keeps the
 # download route from reading arbitrary files out of the data directory.
-BASE_RELEASE_ASSETS = ("app.zip", "install-recita-linux-x64.tar.gz")
 MANIFEST_GLOB = "manifest-*.json"
 INSTALL_RE = re.compile(r"install-.+\.(zip|tar\.gz|dmg)")
 # Optional component "version"; an invalid value is omitted (component still served), as in the backend.
-COMPONENT_VERSION_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+COMPONENT_VERSION_RE = re.compile(r"[A-Za-z0-9._+-]{1,64}")
 
 
 def semver_key(version: str) -> tuple[int, int, int] | None:
@@ -408,7 +407,7 @@ class Store:
     # -- releases ------------------------------------------------------------------
     # Published app packages, laid out exactly as :packaging builds them so publishing is a
     # plain `scp -r` of build/release/<version>/ with no renaming:
-    #   releases/<x.y.z>/{app.zip, app.zip.sha256, install-recita-linux-x64.tar.gz, ...sha256}
+    #   releases/<x.y.z>/{manifest-<platform>.json, app-<platform>.zip, install-*.{zip,tar.gz,dmg}, ...sha256}
     # Every read hits the filesystem, so a publish needs no server restart.
 
     def release_dir(self, version: str) -> Path:
@@ -437,7 +436,7 @@ class Store:
     def release_asset_names(self, version: str) -> set[str]:
         """The exact set of downloadable names for this release: the always-present artifacts plus
         whatever the manifests declare. Membership in this set is the traversal guard."""
-        names = set(BASE_RELEASE_ASSETS)
+        names: set[str] = set()
         directory = self.release_dir(version)
         try:
             manifests = sorted(directory.glob(MANIFEST_GLOB))
@@ -934,10 +933,15 @@ class Handler(BaseHTTPRequestHandler):
 
         m = re.fullmatch(r"/api/version/download/([^/]+)(?:/([^/]+))?", path)
         if m:
-            # The artifact segment is optional: /download/1.0.1 is the spec-shaped form and
-            # defaults to the update package; /download/1.0.1/install-recita-linux-x64.tar.gz fetches
-            # the full install bundle.
-            version, name = m.group(1), m.group(2) or "app.zip"
+            # The artifact name is required: release zips are per-platform (app-<platform>.zip),
+            # so there is no sensible default. Names come from the manifest or are install-* bundles.
+            version, name = m.group(1), m.group(2)
+            if name is None:
+                self._log_app_request(path, None, 404, f"{version}: artifact name required")
+                self._send_json(HTTPStatus.NOT_FOUND, {
+                    "error": "artifact name required: use /api/version/download/<version>/<artifact>, "
+                             "as listed by /api/version/latest"})
+                return
             asset = self.store.release_asset(version, name)
             if asset is None:
                 self._log_app_request(path, None, 404, f"{version}/{name}")
@@ -948,7 +952,9 @@ class Handler(BaseHTTPRequestHandler):
             # as the /uploads/<sessionId>/session.zip handler below.
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type",
-                             "application/zip" if name.endswith(".zip") else "application/gzip")
+                             "application/zip" if name.endswith(".zip")
+                             else "application/gzip" if name.endswith(".tar.gz")
+                             else "application/octet-stream")
             self.send_header("Content-Length", str(asset.stat().st_size))
             self.send_header("Content-Disposition", f'attachment; filename="{name}"')
             self.end_headers()
@@ -1341,21 +1347,21 @@ def selftest() -> int:
         for n in ("app.zip", "rt.zip", "bad.zip", "num.zip"):
             (d3 / n).write_bytes(b"x")
             (d3 / (n + ".sha256")).write_text("cc  " + n + "\n")
-        (d3 / "manifest-macos-arm64.json").write_text(json.dumps({"components": [
+        (d3 / "manifest-macosx-arm64.json").write_text(json.dumps({"components": [
             {"id": "app", "target": "app", "artifact": "app.zip"},
-            {"id": "runtime", "target": "runtime", "artifact": "rt.zip", "version": "21.0.4"},
+            {"id": "runtime", "target": "runtime", "artifact": "rt.zip", "version": "21.0.4+7"},
             {"id": "bad", "target": "runtime", "artifact": "bad.zip", "version": "../x"},
             {"id": "num", "target": "runtime", "artifact": "num.zip", "version": 21}]}))
-        (d3 / "install-recita-macos-arm64.dmg").write_bytes(b"dmg")
+        (d3 / "install-recita-macosx-arm64.dmg").write_bytes(b"dmg")
         (d3 / "other.dmg").write_bytes(b"dmg")
         (d3 / "install-.dmg").write_bytes(b"dmg")
-        mac, _, _ = build_latest_payload(store2, "macos-arm64", "http://h")
+        mac, _, _ = build_latest_payload(store2, "macosx-arm64", "http://h")
         by_id = {c["id"]: c for c in mac["components"]}
-        check("valid component version is passed through", by_id["runtime"].get("version") == "21.0.4")
+        check("valid component version is passed through", by_id["runtime"].get("version") == "21.0.4+7")
         check("invalid/non-string version is omitted, component kept",
               "version" not in by_id["bad"] and "version" not in by_id["num"] and len(by_id) == 4)
         check("app component stays versionless", "version" not in by_id["app"])
-        check("install-*.dmg is downloadable", store2.release_asset("1.0.3", "install-recita-macos-arm64.dmg") is not None)
+        check("install-*.dmg is downloadable", store2.release_asset("1.0.3", "install-recita-macosx-arm64.dmg") is not None)
         check("other .dmg names are not", store2.release_asset("1.0.3", "other.dmg") is None)
         check("install-.dmg is not", store2.release_asset("1.0.3", "install-.dmg") is None)
         check("traversal .dmg is not", store2.release_asset("1.0.3", "../x.dmg") is None)
