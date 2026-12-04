@@ -4,8 +4,8 @@ on:
   push:
     tags: ['v*.*.*']
     # Branch builds refresh the rolling 'latest-build' pre-release (job latest-build).
-    # old_ui is the working line and will replace master. TEMPORARY: drop ci-mac-release once merged.
-    branches: [old_ui, master, ci-mac-release]
+    # old_ui is the working line and will replace master.
+    branches: [old_ui, master]
   workflow_dispatch:
     inputs:
       version:
