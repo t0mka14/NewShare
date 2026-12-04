@@ -1,5 +1,7 @@
 package org.example.updater
 
+import kotlinx.serialization.json.Json
+import org.example.updater.model.InstalledState
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -30,8 +32,13 @@ sealed interface BundlePrepareResult {
  * other component, so marker/backup recovery is shared.
  */
 interface BundleInstaller {
-    /** Extracts the checksum-verified [payload] zip next to the bundle and checks it. Never throws. */
-    fun prepare(payload: Path, bundle: MacBundle): BundlePrepareResult
+    /**
+     * Extracts the checksum-verified [payload] zip next to the bundle and checks it. Never throws.
+     * [expectedVersion] is the descriptor's `version` (null when it has none). A bundle whose
+     * embedded seed ledger names a different `@bundle` version is rejected. Otherwise every start
+     * would re-seed that other version, clear the release and swap the bundle again, in a loop.
+     */
+    fun prepare(payload: Path, bundle: MacBundle, expectedVersion: String?): BundlePrepareResult
 
     /** Moves [staged] to [MacBundle.root], which the caller has already moved aside. Throws on
      * failure; the caller rolls back. */
@@ -112,8 +119,8 @@ class DittoBundleInstaller(
     private val selfTestTimeout: Duration = Duration.ofSeconds(60),
 ) : BundleInstaller {
 
-    override fun prepare(payload: Path, bundle: MacBundle): BundlePrepareResult = try {
-        prepareOrThrow(payload, bundle)
+    override fun prepare(payload: Path, bundle: MacBundle, expectedVersion: String?): BundlePrepareResult = try {
+        prepareOrThrow(payload, bundle, expectedVersion)
     } catch (e: Exception) {
         // IOException, UncheckedIOException from Files.list/walk, anything else: all local.
         log.error("Could not prepare the new bundle", e)
@@ -122,7 +129,7 @@ class DittoBundleInstaller(
         if (result is BundlePrepareResult.Rejected) log.error("New bundle rejected: ${result.reason}")
     }
 
-    private fun prepareOrThrow(payload: Path, bundle: MacBundle): BundlePrepareResult {
+    private fun prepareOrThrow(payload: Path, bundle: MacBundle, expectedVersion: String?): BundlePrepareResult {
         cleanup(bundle)
         Files.createDirectories(bundle.staging)
 
@@ -140,6 +147,7 @@ class DittoBundleInstaller(
         if (!Files.isRegularFile(staged.resolve("Contents").resolve("Info.plist"))) {
             return BundlePrepareResult.Rejected("${staged.fileName} has no Contents/Info.plist")
         }
+        seedVersionMismatch(MacBundle(staged), expectedVersion)?.let { return BundlePrepareResult.Rejected(it) }
 
         val verify = runner.run(listOf(CODESIGN, "--verify", "--deep", "--strict", staged.toString()))
         if (verify.exitCode != 0) {
@@ -169,6 +177,23 @@ class DittoBundleInstaller(
             return BundlePrepareResult.Rejected("its updater self-test failed (exit ${selfTest.exitCode})")
         }
         return BundlePrepareResult.Staged(staged)
+    }
+
+    /**
+     * Why the staged bundle's `seed/installed.json` contradicts [expectedVersion], or null if it
+     * does not. No seed ledger, or one without an `@bundle` entry, cannot cause a re-seed loop, so
+     * it is accepted. An unparseable one is a packaging bug and is rejected.
+     */
+    private fun seedVersionMismatch(staged: MacBundle, expectedVersion: String?): String? {
+        if (expectedVersion == null || !Files.isRegularFile(staged.seedLedgerFile)) return null
+        val seed = runCatching {
+            Json { ignoreUnknownKeys = true }.decodeFromString(InstalledState.serializer(), Files.readString(staged.seedLedgerFile))
+        }.getOrElse { return "its seed installed.json does not parse: ${it.describe()}" }
+        val bundleVersions = seed.components.values.filter { it.target == ComponentTarget.BUNDLE }.map { it.version }
+        // Not firstOrNull: a versionless entry *is* null and would read as "no mismatch".
+        val wrong = bundleVersions.filter { it != expectedVersion }
+        return if (wrong.isEmpty()) null
+        else "its seed installed.json names bundle version ${wrong.first()}, but the release says $expectedVersion"
     }
 
     override fun install(staged: Path, bundle: MacBundle) {

@@ -227,16 +227,63 @@ class UpdaterBundleModeTest {
     // -- P1: verification failure blacklists, local failure cools down ---------------------------
 
     @Test
-    fun `a bundle with a bad checksum blacklists the release`(@TempDir root: Path) {
+    fun `a bundle checksum mismatch is retried, not blacklisted`(@TempDir root: Path) {
         val f = Fixture(root)
         f.store.save(oldLedger())
 
+        // A captive portal or a truncated transfer looks exactly like this.
         f.updater(VersionCheckResponse("1.0.1", listOf(bundleComponent("bv2", checksum = "0".repeat(64)))), bothPayloads()).run()
 
         assertTrue(f.installer.prepared.isEmpty(), "a bad checksum never reaches extraction")
         assertEquals("old-bundle", f.bundleMarker())
-        assertTrue("1.0.1" in f.ledger().failedReleases)
+        assertTrue(f.ledger().failedReleases.isEmpty())
+        assertNull(f.ledger().bundleSwapFailedAt)
         assertEquals(1, f.launcher.launchCount)
+
+        // The next launch, with good bytes, installs it.
+        f.updater(VersionCheckResponse("1.0.1", listOf(bundleComponent("bv2"))), bothPayloads()).run()
+        assertEquals("new-bundle", f.bundleMarker())
+    }
+
+    @Test
+    fun `the expected bundle version is passed to prepare`(@TempDir root: Path) {
+        val f = Fixture(root)
+        f.store.save(oldLedger())
+
+        f.updater(VersionCheckResponse("1.0.1", listOf(bundleComponent("bv2"))), bothPayloads()).run()
+
+        assertEquals(listOf<String?>("bv2"), f.installer.expectedVersions)
+    }
+
+    @Test
+    fun `a rollback that cannot finish keeps the marker for the next start`(@TempDir root: Path) {
+        assumeTrue(System.getProperty("user.name") != "root", "root ignores directory permissions")
+        val parentOf = { b: MacBundle -> b.root.parent }
+        val f = Fixture(root, installer = FakeBundleInstaller(afterInstall = { b ->
+            // The bundle is swapped; now its folder turns read-only (e.g. App Management).
+            Files.setPosixFilePermissions(parentOf(b), PosixFilePermissions.fromString("r-xr-xr-x"))
+        }))
+        f.store.save(oldLedger())
+        val notAZip = "not-a-zip".toByteArray()
+
+        try {
+            f.updater(
+                VersionCheckResponse("1.0.1", listOf(appComponent.copy(checksum = sha256(notAZip)), bundleComponent("bv2"))),
+                FakeDownloader(payloads = mapOf(bundleUrl to bundleZip, appUrl to notAZip)),
+            ).run()
+        } finally {
+            Files.setPosixFilePermissions(parentOf(f.bundle), PosixFilePermissions.fromString("rwxr-xr-x"))
+        }
+
+        assertEquals("old-jar", f.jar(), "the app was rolled back")
+        assertEquals("new-bundle", f.bundleMarker(), "the bundle could not be")
+        assertTrue(Files.exists(f.layout.markerFile), "so the marker stays for the next start's recovery")
+        assertEquals(1, f.launcher.launchCount)
+
+        // The next start finishes the rollback.
+        f.updater(null).run()
+        assertEquals("old-bundle", f.bundleMarker())
+        assertFalse(Files.exists(f.layout.markerFile))
     }
 
     @Test

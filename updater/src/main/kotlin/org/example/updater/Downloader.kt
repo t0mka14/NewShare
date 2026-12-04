@@ -4,6 +4,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 
@@ -26,9 +27,18 @@ class HttpDownloader(
         return try {
             val request = HttpRequest.newBuilder(URI.create(url)).GET().build()
             val response = client.send(request, HttpResponse.BodyHandlers.ofFile(destination))
-            val ok = response.statusCode() in 200..299
-            if (!ok) log.warn("Download returned HTTP ${response.statusCode()}")
-            ok
+            if (response.statusCode() !in 200..299) {
+                log.warn("Download returned HTTP ${response.statusCode()}")
+                return false
+            }
+            // A truncated transfer should read as "download failed", not as a checksum mismatch.
+            val expected = response.headers().firstValueAsLong("Content-Length")
+            val actual = Files.size(destination)
+            if (expected.isPresent && expected.asLong != actual) {
+                log.warn("Download incomplete: got $actual of ${expected.asLong} bytes")
+                return false
+            }
+            true
         } catch (e: Exception) {
             log.warn("Download failed: ${e.describe()}")
             false

@@ -220,8 +220,13 @@ Recita.app/Contents/{MacOS/recita, runtime/, native/ffmpeg/, Resources/{sami.icn
   `previousVersion` and the swapped bundle's absolute `bundleRoot`. If the user moved the app
   before recovery ran, recovery restores the recorded path when it is a `*.app` with a backup.
   Otherwise it leaves the bundle alone and keeps the marker.
-- **Release policy for bundle failures**: a bundle that fails verification (checksum, structure,
-  codesign, team, self-test) **blacklists the release**. A *local* failure (cannot prepare, rename
+- **Release policy for bundle failures**: a **checksum mismatch is retried** at the next launch,
+  as for every component (a captive portal or a truncated transfer looks the same). The
+  downloader also fails a body shorter than its `Content-Length`. Once the checksum has matched,
+  the bytes are what was published, so a bundle failing anything after that **blacklists the
+  release**: extraction, structure, codesign, team, self-test, or a seed `installed.json` whose
+  `@bundle` version differs from the descriptor's `version`. That last check stops a re-seed loop:
+  seed merge → release cleared → bundle swapped again, on every start. A *local* failure (cannot prepare, rename
   refused, App Management) does not. Instead it records `bundleSwapFailedAt` in the ledger, and
   releases that need the bundle are skipped for 24 h, so the bundle is not re-downloaded on every
   start. App-only releases continue normally. A successful swap clears the cool-down.
@@ -259,7 +264,11 @@ Recita.app/Contents/{MacOS/recita, runtime/, native/ffmpeg/, Resources/{sami.icn
 - **Blacklisting needs evidence.** Recovery blacklists the marker's release only if something was
   actually swapped (a backup existed, or a new component is on disk). A crash between writing the
   marker and the first rename blacklists nothing.
+- **A rollback that cannot finish keeps the marker**, so the next start's recovery restores what
+  is still swapped. Recovery then blacklists the release, because something was swapped.
 - **Duplicate component ids, or targets that repeat or nest, reject the whole release.**
+- **macOS `fsync` is not `F_FULLFSYNC`**: what that leaves uncovered and why it is accepted is in
+  `AtomicFiles`.
 - **Known window:** between renaming the bundle to its backup and moving the new one in, a crash
   leaves no app at the bundle's path, only `.Recita.app.backup`. The fix is
   `renamex_np(RENAME_SWAP)`, an atomic exchange, through one more `@CFunction`. Not done yet.

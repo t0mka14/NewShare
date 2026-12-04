@@ -397,12 +397,15 @@ class Updater(
                 return Acquired.FAILED
             }
             if (!Sha256.matches(payload, component.descriptor.checksum)) {
+                // Not evidence of a bad release: a captive portal or a truncated transfer looks
+                // exactly like this. Retry at the next launch, as for every component.
                 log.warn("Checksum mismatch for ${component.id}; applying nothing")
-                return if (component.isBundle) Acquired.BAD_RELEASE else Acquired.FAILED
+                return Acquired.FAILED
             }
             if (component.isBundle) {
+                // From here on the bytes are exactly what was published: a failure is the release's.
                 val mode = bundleMode!!
-                when (val result = mode.installer.prepare(payload, mode.bundle)) {
+                when (val result = mode.installer.prepare(payload, mode.bundle, identityVersion(component.descriptor))) {
                     is BundlePrepareResult.Staged -> stagedBundle[component.id] = result.app
                     is BundlePrepareResult.Rejected -> {
                         log.warn("The new bundle failed verification (${result.reason}); applying nothing")
@@ -474,8 +477,13 @@ class Updater(
             }
         } catch (e: IOException) {
             log.error("Swap of release ${plan.release} failed at ${current?.id}; rolling back", e)
-            rollback(listOfNotNull(inFlight) + swapped.asReversed())
-            runCatching { Files.deleteIfExists(layout.markerFile) }
+            if (rollback(listOfNotNull(inFlight) + swapped.asReversed())) {
+                runCatching { Files.deleteIfExists(layout.markerFile) }
+            } else {
+                // Something is still swapped: the marker is the only thing that lets the next
+                // start's recovery finish the rollback.
+                log.error("Rollback incomplete; keeping update_pending.json so the next start restores the rest")
+            }
             // A bundle that verified but could not be moved is a local problem (permissions, App
             // Management): not the release's fault, so no blacklist — but a cool-down.
             if (current?.isBundle == true) recordBundleSwapFailure()
@@ -497,8 +505,9 @@ class Updater(
     }
 
     /** [order] is already the order to undo in: the in-flight component first, then the completed
-     * ones most-recent-first. */
-    private fun rollback(order: List<Pair<PlannedComponent, Boolean>>) {
+     * ones most-recent-first. Every step is attempted; returns true only if all succeeded. */
+    private fun rollback(order: List<Pair<PlannedComponent, Boolean>>): Boolean {
+        var complete = true
         for ((component, hadPrevious) in order) {
             runCatching {
                 if (hadPrevious) {
@@ -507,8 +516,12 @@ class Updater(
                     // Nothing was there before, so the rollback is to remove what we just put in.
                     replacer.discard(component.target)
                 }
-            }.onFailure { log.error("Could not roll back ${component.id}", it) }
+            }.onFailure {
+                complete = false
+                log.error("Could not roll back ${component.id}", it)
+            }
         }
+        return complete
     }
 
     // -- marker -----------------------------------------------------------------------------

@@ -29,6 +29,8 @@ class DittoBundleInstallerTest {
         val signatures: Map<String, CommandResult> = emptyMap(),
         val openExit: Int = 0,
         val selfTest: () -> CommandResult = { CommandResult(0, "") },
+        /** Written to each extracted app's `Contents/Resources/seed/installed.json` when non-null. */
+        val seedLedger: String? = null,
     ) : CommandRunner {
         val calls = mutableListOf<List<String>>()
         val timeouts = mutableListOf<Duration>()
@@ -42,6 +44,10 @@ class DittoBundleInstallerTest {
                     if (dittoExit == 0) apps.forEach { app ->
                         Files.createDirectories(dest.resolve(app).resolve("Contents"))
                         if (app !in noPlist) Files.writeString(dest.resolve(app).resolve("Contents/Info.plist"), "<plist/>")
+                        if (seedLedger != null) {
+                            val seed = Files.createDirectories(dest.resolve(app).resolve("Contents/Resources/seed"))
+                            Files.writeString(seed.resolve("installed.json"), seedLedger)
+                        }
                     }
                     CommandResult(dittoExit, if (dittoExit == 0) "" else "ditto: boom")
                 }
@@ -90,7 +96,7 @@ class DittoBundleInstallerTest {
     fun `an ad-hoc current bundle only needs a valid signature and a passing self-test`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(signatures = mapOf(".staging/Recita.app" to team("OTHER")))
-        val app = staged(installer(root, runner).prepare(payload, bundle))
+        val app = staged(installer(root, runner).prepare(payload, bundle, null))
 
         assertEquals(bundle.staging.resolve("Recita.app"), app)
         assertEquals(listOf(DittoBundleInstaller.DITTO, "-x", "-k", payload.toString(), bundle.staging.toString()), runner.calls[0])
@@ -105,7 +111,7 @@ class DittoBundleInstallerTest {
         Files.createDirectories(bundle.contents)
         val payload = root.resolve("bundle.zip").also { Files.writeString(it, "zip") }
         val runner = ScriptedRunner()
-        val app = staged(installer(root, runner).prepare(payload, bundle))
+        val app = staged(installer(root, runner).prepare(payload, bundle, null))
         assertEquals(app.resolve("Contents/MacOS/launcher").toString(), runner.calls.last()[0])
     }
 
@@ -113,21 +119,21 @@ class DittoBundleInstallerTest {
     fun `an unsigned current bundle only needs a valid signature`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(signatures = mapOf("Applications/Recita.app" to unsigned))
-        assertInstanceOf(BundlePrepareResult.Staged::class.java, installer(root, runner).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Staged::class.java, installer(root, runner).prepare(payload, bundle, null))
     }
 
     @Test
     fun `a developer-id current bundle accepts the same team`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val same = ScriptedRunner(signatures = mapOf("Applications/Recita.app" to team("TEAM1"), ".staging/Recita.app" to team("TEAM1")))
-        assertInstanceOf(BundlePrepareResult.Staged::class.java, installer(root, same).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Staged::class.java, installer(root, same).prepare(payload, bundle, null))
     }
 
     @Test
     fun `a developer-id current bundle rejects another team`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val other = ScriptedRunner(signatures = mapOf("Applications/Recita.app" to team("TEAM1"), ".staging/Recita.app" to team("TEAM2")))
-        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, other).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, other).prepare(payload, bundle, null))
         assertFalse(other.selfTestCalled(), "a bundle from another team is never executed")
     }
 
@@ -135,21 +141,21 @@ class DittoBundleInstallerTest {
     fun `a developer-id current bundle rejects an ad-hoc one`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val adHocNew = ScriptedRunner(signatures = mapOf("Applications/Recita.app" to team("TEAM1")))
-        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, adHocNew).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, adHocNew).prepare(payload, bundle, null))
     }
 
     @Test
     fun `an unreadable current signature is a local failure`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(signatures = mapOf("Applications/Recita.app" to CommandResult(1, "some other error")))
-        assertInstanceOf(BundlePrepareResult.Failed::class.java, installer(root, runner).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Failed::class.java, installer(root, runner).prepare(payload, bundle, null))
     }
 
     @Test
     fun `a failing codesign verify is rejected before anything is executed`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(verifyExit = 1)
-        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, null))
         assertFalse(runner.selfTestCalled())
     }
 
@@ -157,21 +163,21 @@ class DittoBundleInstallerTest {
     fun `a failing self-test is rejected`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(selfTest = { CommandResult(134, "") })
-        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, null))
     }
 
     @Test
     fun `a self-test that times out is rejected`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(selfTest = { throw IOException("timed out after 60s") })
-        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, null))
     }
 
     @Test
     fun `a zip without any app is rejected without running codesign`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(apps = emptyList())
-        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, null))
         assertFalse(runner.codesignCalled())
     }
 
@@ -179,7 +185,7 @@ class DittoBundleInstallerTest {
     fun `a zip with two apps is rejected without running codesign`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(apps = listOf("A.app", "B.app"))
-        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, null))
         assertFalse(runner.codesignCalled())
     }
 
@@ -187,7 +193,7 @@ class DittoBundleInstallerTest {
     fun `an app without Info plist is rejected without running codesign`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(noPlist = setOf("Recita.app"))
-        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, null))
         assertFalse(runner.codesignCalled())
     }
 
@@ -195,8 +201,58 @@ class DittoBundleInstallerTest {
     fun `a zip ditto cannot extract is rejected without running codesign`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val runner = ScriptedRunner(dittoExit = 1)
-        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, null))
         assertFalse(runner.codesignCalled())
+    }
+
+    // -- the seed ledger inside the new bundle must agree with the release (no re-seed loop) ------
+
+    private fun seedWithBundle(version: String) =
+        """{"release":"1.0.3","components":{"bundle":{"target":"@bundle","version":"$version"}}}"""
+
+    @Test
+    fun `a seed ledger naming the release's bundle version is accepted`(@TempDir root: Path) {
+        val (bundle, payload) = setup(root)
+        val runner = ScriptedRunner(seedLedger = seedWithBundle("bv2"))
+        assertInstanceOf(BundlePrepareResult.Staged::class.java, installer(root, runner).prepare(payload, bundle, "bv2"))
+    }
+
+    @Test
+    fun `a seed ledger naming another bundle version is rejected before anything runs`(@TempDir root: Path) {
+        val (bundle, payload) = setup(root)
+        val runner = ScriptedRunner(seedLedger = seedWithBundle("bv-other"))
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, "bv2"))
+        assertFalse(runner.codesignCalled())
+        assertFalse(runner.selfTestCalled())
+    }
+
+    @Test
+    fun `a seed bundle entry without a version is rejected`(@TempDir root: Path) {
+        val (bundle, payload) = setup(root)
+        val runner = ScriptedRunner(seedLedger = """{"components":{"bundle":{"target":"@bundle"}}}""")
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, "bv2"))
+    }
+
+    @Test
+    fun `an unparseable seed ledger is rejected`(@TempDir root: Path) {
+        val (bundle, payload) = setup(root)
+        val runner = ScriptedRunner(seedLedger = "{nope")
+        assertInstanceOf(BundlePrepareResult.Rejected::class.java, installer(root, runner).prepare(payload, bundle, "bv2"))
+    }
+
+    @Test
+    fun `no seed ledger, or no bundle entry in it, cannot loop and is accepted`(@TempDir root: Path) {
+        val (bundle, payload) = setup(root)
+        assertInstanceOf(BundlePrepareResult.Staged::class.java, installer(root, ScriptedRunner()).prepare(payload, bundle, "bv2"))
+        val appOnly = ScriptedRunner(seedLedger = """{"components":{"app":{"target":"app","checksum":"s"}}}""")
+        assertInstanceOf(BundlePrepareResult.Staged::class.java, installer(root, appOnly).prepare(payload, bundle, "bv2"))
+    }
+
+    @Test
+    fun `without an expected version the seed ledger is not checked`(@TempDir root: Path) {
+        val (bundle, payload) = setup(root)
+        val runner = ScriptedRunner(seedLedger = seedWithBundle("anything"))
+        assertInstanceOf(BundlePrepareResult.Staged::class.java, installer(root, runner).prepare(payload, bundle, null))
     }
 
     @Test
@@ -206,18 +262,18 @@ class DittoBundleInstallerTest {
             override fun run(command: List<String>, timeout: Duration): CommandResult =
                 throw UncheckedIOException(IOException("listing failed"))
         }
-        assertInstanceOf(BundlePrepareResult.Failed::class.java, installer(root, throwing).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Failed::class.java, installer(root, throwing).prepare(payload, bundle, null))
         val runtime = object : CommandRunner {
             override fun run(command: List<String>, timeout: Duration): CommandResult = throw IllegalStateException("boom")
         }
-        assertInstanceOf(BundlePrepareResult.Failed::class.java, installer(root, runtime).prepare(payload, bundle))
+        assertInstanceOf(BundlePrepareResult.Failed::class.java, installer(root, runtime).prepare(payload, bundle, null))
     }
 
     @Test
     fun `a staged app with a different name is installed under the current name`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val inst = installer(root, ScriptedRunner(apps = listOf("Recita Pilot.app")))
-        val app = staged(inst.prepare(payload, bundle))
+        val app = staged(inst.prepare(payload, bundle, null))
         Files.move(bundle.root, bundle.backup)
 
         inst.install(app, bundle)
@@ -230,7 +286,7 @@ class DittoBundleInstallerTest {
     fun `install refuses to overwrite an existing bundle`(@TempDir root: Path) {
         val (bundle, payload) = setup(root)
         val inst = installer(root, ScriptedRunner())
-        val app = staged(inst.prepare(payload, bundle))
+        val app = staged(inst.prepare(payload, bundle, null))
         assertThrows(IOException::class.java) { inst.install(app, bundle) }
     }
 

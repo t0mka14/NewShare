@@ -1740,8 +1740,11 @@ Error taxonomy (normative, inlined from the old plan):
       `--post-bundle-swap`, so it only launches. (Rejected: launching java from the old updater,
       which would leave the old updater's identity on the process.)
     - **Release policy.** A release needing the bundle is skipped whole when the bundle is
-      translocated or not writable. A bundle failing verification blacklists the release. A
-      local swap failure starts a 24 h cool-down for bundle releases instead.
+      translocated or not writable. A checksum mismatch is retried at the next launch, because
+      it may be a captive portal or a truncated transfer. A bundle failing verification *after* its
+      checksum matched blacklists the release: ditto, structure, codesign, team, self-test, or a
+      seed `installed.json` whose bundle version differs from the descriptor. A local swap
+      failure starts a 24 h cool-down for bundle releases instead.
     - **Never delete under a meaningful name; the marker is durable.** Deletes rename to
       `.<name>.trash-<uuid>` first. The marker is written temp → fsync → atomic rename before the
       first rename, and an unreadable marker restores every backup. This applies to every
