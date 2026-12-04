@@ -3,7 +3,8 @@ name: release
 on:
   push:
     tags: ['v*.*.*']
-    # TEMPORARY: test runs from the branch before the workflow exists on master. Remove before merging.
+    # Branch builds refresh the rolling 'latest-build' pre-release (job latest-build).
+    # TEMPORARY: before merging to master, replace this list with [master].
     branches: [ci-mac-release, inc3-mac-packaging]
   workflow_dispatch:
     inputs:
@@ -75,14 +76,35 @@ jobs:
   # release job refuses two platform artifacts that contain the same file name.
   macos:
     runs-on: macos-15   # arm64 (Apple Silicon); the Mac release is arm64 only
-    timeout-minutes: 120
+    # The build takes ~30 min; notarytool may wait up to 45 min each for the app and the DMG.
+    timeout-minutes: 180
     env:
       # Secrets cannot appear in `if:` conditions, so the steps test these presence flags instead.
       # Each is 'true' only when every secret its step needs is set; without them the job builds
       # the ad-hoc signed pilot.
       HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' && secrets.MACOS_SIGN_IDENTITY != '' }}
       HAS_NOTARY: ${{ secrets.NOTARY_KEY_ID != '' && secrets.NOTARY_ISSUER != '' && secrets.NOTARY_KEY_P8 != '' }}
+      # Info.plist declares LSMinimumSystemVersion 12.0; make clang (used by native-image) target it
+      # instead of the runner's macOS 15.
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
     steps:
+      # Once clients run a Developer ID bundle, an ad-hoc bundle fails their team check and gets the
+      # whole release blacklisted. Set the repository variable MAC_SIGNING_REQUIRED=true when the
+      # secrets are added, so a missing or broken secret fails the build instead of shipping ad-hoc.
+      - name: Check signing configuration
+        shell: bash
+        env:
+          SIGNING_REQUIRED: ${{ vars.MAC_SIGNING_REQUIRED }}
+        run: |
+          if [[ "$HAS_NOTARY" == "true" && "$HAS_SIGNING" != "true" ]]; then
+            echo "::error::notarization secrets are set but the signing secrets are not; notarization needs a Developer ID signature"; exit 1
+          fi
+          if [[ "$SIGNING_REQUIRED" == "true" && ( "$HAS_SIGNING" != "true" || "$HAS_NOTARY" != "true" ) ]]; then
+            echo "::error::MAC_SIGNING_REQUIRED is true but the signing or notarization secrets are missing; refusing to build an ad-hoc bundle"; exit 1
+          fi
+          if [[ "$HAS_SIGNING" == "true" ]]; then echo "Developer ID signing: on"; else echo "Developer ID signing: off (ad-hoc pilot build)"; fi
+          if [[ "$HAS_NOTARY" == "true" ]]; then echo "Notarization: on"; else echo "Notarization: off"; fi
+
       - name: Derive and validate version
         shell: bash
         env:
@@ -171,6 +193,27 @@ jobs:
             "${ARGS[@]+"${ARGS[@]}"}" \
             :updater:test :shared:test :packaging:releaseMacosArm64
 
+      # Report-only for now: lists every Mach-O whose minimum macOS is above Info.plist's 12.0.
+      # Turn the warning into an error once the pilot output is known to be clean.
+      - name: Check minimum macOS of the bundle's binaries
+        if: always()
+        shell: bash
+        run: |
+          APP=packaging/build/mac/Recita.app
+          [[ -d "$APP" ]] || { echo "no staged app"; exit 0; }
+          bad=0
+          while IFS= read -r -d '' f; do
+            file -b "$f" | grep -q 'Mach-O' || continue
+            minos=$(vtool -show-build "$f" 2>/dev/null | awk '/minos/{print $2; exit}')
+            [[ -z "$minos" ]] && continue
+            maj=${minos%%.*}; rest=${minos#*.}; min=${rest%%.*}; [[ "$rest" == "$minos" ]] && min=0
+            if (( maj > 12 || (maj == 12 && min > 0) )); then
+              echo "::warning::$f requires macOS $minos (> 12.0)"; bad=1
+            fi
+          done < <(find "$APP" -type f -print0)
+          [[ $bad -eq 0 ]] && echo "all Mach-O binaries run on macOS 12.0+"
+          exit 0
+
       - name: Remove signing material
         if: always()
         shell: bash
@@ -229,4 +272,48 @@ jobs:
           gh release create "v$V" --draft --verify-tag \
             --title "Recita $V" \
             --notes "Recita $V. Draft: publish to the server with tools/release/release.sh $V --from-github." \
+            dist/*
+
+  # Rolling pre-release shown in the repository's Releases sidebar: every green branch build
+  # (master once the workflow is there) replaces it. Never used by release.sh, which downloads
+  # only v* tag releases, so a CI build cannot reach share_web this way.
+  latest-build:
+    needs: [windows, macos]
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: latest-build
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          path: parts
+
+      - name: Flatten artifacts (fail on duplicate file names)
+        run: |
+          mkdir dist
+          dups=$(find parts -type f -printf '%f\n' | sort | uniq -d)
+          if [[ -n "$dups" ]]; then
+            echo "::error::file names present in more than one platform artifact: $dups"; exit 1
+          fi
+          find parts -type f -exec mv {} dist/ \;
+          ls -l dist
+
+      - name: Replace the latest-build pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          V="1.250.$RUN_NUMBER"
+          gh release delete latest-build --cleanup-tag --yes 2>/dev/null || true
+          gh release create latest-build --prerelease --latest=false --target "$SHA" \
+            --title "Latest build $V (${REF_NAME}@${SHA:0:7})" \
+            --notes "Automatic CI build of \`${REF_NAME}\` at ${SHA}, version $V. Untested and not a published release: it is replaced by the next green build. Real releases are tagged vX.Y.Z." \
             dist/*
