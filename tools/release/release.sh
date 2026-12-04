@@ -28,6 +28,9 @@
 #   --no-build         publish what is already in packaging/build/release/<version>/
 #   --dry-run          run every local check (and the download), upload nothing
 #   --check-only       only the server checks (not yet published, newer than live); no build
+#   --allow-dropping-platform
+#                      publish even though the live server serves a platform this run does not
+#                      include (that platform's updates and installer link then break)
 #   --verify-live      only the live-endpoint check of an existing build dir (no ssh, no upload)
 #
 # Usually run through Gradle for Windows, which builds first and then calls this with --no-build:
@@ -43,7 +46,7 @@ PROD_SERVER="https://malenia.feld.cvut.cz/koubic"
 SERVER="$PROD_SERVER"
 VERIFY_API="http://192.168.122.183:10001/api"
 HOST="share_web"
-RELEASES_DIR="/srv/task-protocoller/releases"
+RELEASES_DIR="${RELEASES_DIR:-/srv/task-protocoller/releases}"   # env override: tests only
 ALL_PLATFORMS=(windows-x86_64 macosx-arm64)
 PLATFORMS=()
 BUILD=1
@@ -51,13 +54,20 @@ FROM_GITHUB=0
 DRY_RUN=0
 CHECK_ONLY=0
 VERIFY_LIVE=0
+ALLOW_DROP=0
+LIVE_PENDING=0   # 1 from the moment the release is renamed into place until its live check passed
 
 die() { echo "release: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
 
-PY=python3
-command -v python3 >/dev/null 2>&1 || PY=python
-command -v "$PY" >/dev/null 2>&1 || die "python 3 is required"
+# Probe by running it: on Windows a Microsoft Store python3 stub can sit on PATH and fail.
+PY=""
+for cand in python3 python; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; sys.exit(sys.version_info[0] != 3)' >/dev/null 2>&1; then
+    PY="$cand"; break
+  fi
+done
+[[ -n "$PY" ]] || die "python 3 is required"
 
 # Exactly what a release consists of, per platform. Only these are uploaded, so a stale file left in
 # the build directory (say an install-*.tar.gz from another host) can never become downloadable.
@@ -97,6 +107,7 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRY_RUN=1; shift ;;
     --check-only) CHECK_ONLY=1; shift ;;
     --verify-live) VERIFY_LIVE=1; shift ;;
+    --allow-dropping-platform) ALLOW_DROP=1; shift ;;
     -h|--help) sed -n '2,/^# version instead/p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [[ -z "$version" ]] || die "only one version allowed"; version="$1"; shift ;;
@@ -127,7 +138,20 @@ fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/packaging/build/release/$version"
 ssh_cmd=(ssh -o BatchMode=yes -o ServerAliveInterval=10 "$HOST")
-tmp_body="$(mktemp)"; trap 'rm -f "$tmp_body"' EXIT
+tmp_body="$(mktemp)"
+# Runs on every exit. If the release went live and its live check never finished (dropped ssh,
+# Ctrl-C, SIGTERM), take it out of sight again rather than leaving clients an unchecked release.
+cleanup() {
+  rm -f "$tmp_body"
+  if [[ ${LIVE_PENDING:-0} -eq 1 ]]; then
+    LIVE_PENDING=0
+    echo "release: interrupted before the live check finished; withdrawing $version" >&2
+    park || echo "release: withdrawing FAILED: remove $RELEASES_DIR/$version by hand" >&2
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Numeric x.y.z comparison: prints -1, 0 or 1.
 vcmp() { "$PY" -c 'import sys; a,b=(tuple(map(int,v.split("."))) for v in sys.argv[1:3]); print((a>b)-(a<b))' "$1" "$2"; }
@@ -141,7 +165,7 @@ sha_check() {
 # the declared `version` when the manifest has one), and the installer. Exit 1 on any problem.
 live_check() {
   local platform="$1"
-  "$PY" - "$VERIFY_API" "$platform" "$version" "$out" "$(platform_installer "$platform")" <<'EOF'
+  "$PY" -I - "$VERIFY_API" "$platform" "$version" "$out" "$(platform_installer "$platform")" <<'EOF'
 import json, os, sys, urllib.error, urllib.parse, urllib.request
 api, platform, version, out, installer = sys.argv[1:6]
 endpoint = f"{api}/version/latest"
@@ -223,8 +247,13 @@ for c in components:
     art = c.get("artifact")
     if art not in artifacts:
         problems.append(f"manifest component {c.get('id')} names {art}, not one of this platform's artifacts"); continue
-    side = open(f"{out}/{art}.sha256").read().split()[0].lower()
-    if sha256(f"{out}/{art}") != side: problems.append(f"{art} does not match its .sha256")
+# Every artifact's sidecar must be about THAT file: its hash is the file's, and it names the file.
+for art in artifacts:
+    toks = open(f"{out}/{art}.sha256").read().split()
+    if len(toks) != 2 or toks[1].lstrip("*") != art:
+        problems.append(f"{art}.sha256 names {toks[1:] or 'nothing'}, not {art}")
+    if not toks or toks[0].lower() != sha256(f"{out}/{art}"):
+        problems.append(f"{art} does not match its .sha256")
 ids = {c.get("id") for c in components}
 want = {"windows-x86_64": {"app", "runtime", "ffmpeg"}, "macosx-arm64": {"app", "bundle"}}[platform]
 if ids != want: problems.append(f"manifest components are {sorted(ids)}, expected {sorted(want)}")
@@ -297,6 +326,21 @@ if [[ $DRY_RUN -eq 0 ]]; then
     fi
     echo "[$p] live release: ${live:-none}"
   done
+  # latestRelease() and the install-bundle links follow the NEWEST version directory whatever the
+  # platform, so a release without platform X leaves X with no components and no installer link.
+  for p in "${ALL_PLATFORMS[@]}"; do
+    case " ${PLATFORMS[*]} " in *" $p "*) continue ;; esac
+    code=$(curl -s -m 20 -o "$tmp_body" -w '%{http_code}' "$VERIFY_API/version/latest?platform=$p") || code=000
+    case "$code" in
+      404) continue ;;
+      200) n=$("$PY" -c 'import sys,json; print(len(json.load(open(sys.argv[1])).get("components", [])))' "$tmp_body") \
+             || die "live endpoint answered 200 with an unreadable body" ;;
+      *) die "cannot read the live release for $p from $VERIFY_API (HTTP $code); refusing to guess" ;;
+    esac
+    if [[ "$n" != "0" && $ALLOW_DROP -eq 0 ]]; then
+      die "the live server serves $p but this run does not include it: publishing $version would leave $p without updates and without an installer link. Include it (--platforms / --from-github) or pass --allow-dropping-platform"
+    fi
+  done
 fi
 if [[ $CHECK_ONLY -eq 1 ]]; then
   [[ $DRY_RUN -eq 0 ]] || die "--check-only and --dry-run together check nothing"
@@ -308,7 +352,7 @@ if [[ $FROM_GITHUB -eq 1 ]]; then
   step "downloading release v$version from GitHub into $out"
   # Always a fresh directory: a stale file from an earlier download must never be checked or uploaded.
   rm -rf "$out"; mkdir -p "$out"
-  gh release download "v$version" -D "$out" || die "gh release download v$version failed"
+  (cd "$root" && gh release download "v$version" -D "$out") || die "gh release download v$version failed"
 elif [[ $BUILD -eq 1 ]]; then
   step "building (gradle :packaging:releaseWindowsX64)"
   (cd "$root" && ./gradlew --console=plain -PappVersion="$version" -PserverBaseUrl="$SERVER" :packaging:releaseWindowsX64)
@@ -332,23 +376,43 @@ step "uploading to $HOST:$incoming"
 scp -o BatchMode=yes -q "${upload[@]}" "$HOST:$incoming/"
 
 step "verifying on the server, then publishing"
-"${ssh_cmd[@]}" "set -e; cd '$incoming' && sha256sum -c --quiet ./*.sha256 && chmod 644 ./* && cd .. &&
-  test ! -e '$version' && mv '.incoming-$version' '$version' && ls -l '$version'"
+"${ssh_cmd[@]}" "set -e; cd '$incoming' && sha256sum -c --quiet ./*.sha256 && chmod 644 ./*" \
+  || die "server-side checksum verification failed; nothing was published ($incoming is left for inspection)"
 
 # The release is visible from the moment of the mv. If the live check fails, take it out of
 # sight again (a non-x.y.z name is ignored by the backend) instead of leaving clients a broken one.
-withdraw() {
+park() {
   local parked=".failed-$version-$(date +%Y%m%d-%H%M%S)"
-  "${ssh_cmd[@]}" "cd '$RELEASES_DIR' && mv '$version' '$parked'" \
-    && die "the live endpoint does not serve $version correctly; withdrawn to $RELEASES_DIR/$parked" \
+  "${ssh_cmd[@]}" "cd '$RELEASES_DIR' && mv '$version' '$parked'" && PARKED="$parked"
+}
+withdraw() {
+  LIVE_PENDING=0
+  park \
+    && die "the live endpoint does not serve $version correctly; withdrawn to $RELEASES_DIR/$PARKED" \
     || die "the live endpoint does not serve $version correctly AND withdrawing failed: remove $RELEASES_DIR/$version by hand"
 }
+
+# The rename is its own ssh call. If the connection drops after the mv took effect we cannot tell
+# from the exit code, so ask the server: renamed => the release is live and must be checked.
+LIVE_PENDING=1
+if ! "${ssh_cmd[@]}" "set -e; cd '$RELEASES_DIR' && test ! -e '$version' && mv '.incoming-$version' '$version'"; then
+  rc=0
+  "${ssh_cmd[@]}" "cd '$RELEASES_DIR' && test -d '$version' && test ! -e '.incoming-$version'" || rc=$?
+  if [[ $rc -eq 1 ]]; then LIVE_PENDING=0; die "the rename failed; nothing was published"; fi
+  if [[ $rc -ne 0 ]]; then
+    echo "release: cannot tell whether $version went live (ssh rc $rc); will try to withdraw" >&2
+    die "state unknown: check $HOST:$RELEASES_DIR by hand"   # cleanup parks it if it is there
+  fi
+  echo "release: ssh failed after the rename; $version is live, checking it" >&2
+fi
+"${ssh_cmd[@]}" "ls -l '$RELEASES_DIR/$version'" || true
 
 step "checking the live endpoint ($VERIFY_API)"
 live_ok=1
 # A live check that cannot even run (network error, HTTP error) counts as failed, never as skipped.
 for p in "${PLATFORMS[@]}"; do live_check "$p" || live_ok=0; done
 [[ $live_ok -eq 1 ]] || withdraw
+LIVE_PENDING=0
 
 step "published $version"
 echo "Clients reach it through $SERVER. From a network that reaches it, check:"

@@ -217,6 +217,17 @@ platforms. Per platform it checks that
   equals the seed's version for that component, else the updater would reject the bundle and
   blacklist the release.
 
+- on Mac, the seed's `app` checksum equals the sha256 of `app-macosx-arm64.zip`;
+- every sidecar names its own file and carries that file's hash.
+
+What the script does **not** inspect: the DMG's contents, and `seed/app/app.jar` inside the bundle
+(CI builds both from the same app zip and signs them in the same job). `--dry-run` skips every
+server check (reachability, "already published", "newer than live", the platform guard below), so
+run `--check-only` as well (without `--dry-run`) before the real publish. `gh` must be logged in as
+a repo member with write access, because only they can see and download a draft release; run it with
+a current release of `gh` (developed against 2.x; the minimum version that downloads drafts was not
+verified).
+
 `--from-github` refuses any `--server` other than production, and a CI build baked for anything else
 fails the endpoint check. A test-container release must be built locally (see Test releases).
 
@@ -236,7 +247,20 @@ fails, the whole release is withdrawn (`.failed-<v>-<timestamp>`).
 `--platforms`). A local build produces only the host platform, so `release.sh <v>` and the Gradle
 `publishWindowsRelease` handle `windows-x86_64` only; a version published that way has no Mac
 files (clients on Mac get an empty component list). Selecting other platforms with a local build
-is refused; with `--no-build` choose them explicitly, e.g.
+is refused.
+
+**Never silently drop a platform.** The backend picks "latest" from the newest version directory
+whatever the platform, and serves the install links (`/version/download/latest/<installer>`) only
+from that directory. A Windows-only 1.0.4 after a both-platform 1.0.3 would therefore leave Mac
+with an empty component list (no updates) and a 404 on the DMG's `latest` link. Before building or
+uploading, the script asks the live server about every known platform and refuses when one that has
+components is missing from this run. `--allow-dropping-platform` overrides that, knowingly.
+
+If the ssh connection drops, or the script is interrupted (Ctrl-C, SIGTERM) after the release was
+renamed into place but before its live check passed, the script withdraws it again on exit. If it
+cannot reach the server to do so it says so: then check `releases/` by hand.
+
+With `--no-build` choose platforms explicitly, e.g.
 `--no-build --platforms windows-x86_64,macosx-arm64` for a directory you assembled yourself.
 
 ## Running the script directly
