@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.DisabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.io.UncheckedIOException
@@ -54,7 +56,8 @@ class DittoBundleInstallerTest {
                 command[0] == DittoBundleInstaller.CODESIGN && command[1] == "--verify" ->
                     CommandResult(verifyExit, if (verifyExit == 0) "" else "invalid signature")
                 command[0] == DittoBundleInstaller.CODESIGN && command[1] == "-dv" -> {
-                    val path = command.last()
+                    // Keys use '/'; normalise so the fake matches on Windows too.
+                    val path = command.last().replace('\\', '/')
                     signatures.entries.firstOrNull { path.endsWith(it.key) }?.value ?: CommandResult(0, adHoc)
                 }
                 command[0] == DittoBundleInstaller.OPEN -> CommandResult(openExit, "")
@@ -306,6 +309,7 @@ class DittoBundleInstallerTest {
     // -- the real process runner (POSIX tools; Linux is fine) -------------------------------------
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = "POSIX sleep; the runner is used only on macOS")
     fun `the process runner kills a command that exceeds its timeout`() {
         val started = System.nanoTime()
         assertThrows(IOException::class.java) {
@@ -316,6 +320,7 @@ class DittoBundleInstallerTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = "POSIX sh; the runner is used only on macOS")
     fun `the process runner returns exit code and stderr, draining stdout`() {
         val result = ProcessCommandRunner().run(
             listOf("sh", "-c", "head -c 200000 /dev/zero; echo oops >&2; exit 3"),

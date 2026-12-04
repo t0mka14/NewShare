@@ -3,12 +3,10 @@ package org.example.updater
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.readText
 
 /** Nothing is deleted under a meaningful name: rename to `.<name>.trash-<id>` first, then delete. */
@@ -25,20 +23,20 @@ class ReplacerTrashTest {
 
     @Test
     fun `discard renames to trash before deleting, so a failed delete never leaves a half tree under the name`(@TempDir root: Path) {
-        assumeTrue(System.getProperty("user.name") != "root", "root ignores directory permissions")
         val backup = root.resolve("app.backup")
         tree(backup, "x")
-        val sub = backup.resolve("sub")
-        Files.setPosixFilePermissions(sub, PosixFilePermissions.fromString("r-xr-xr-x")) // file inside cannot be deleted
         val trash = root.resolve(".app.backup.trash-id1")
-        try {
-            replacer(root).discard(backup)
+        // Deleting the file inside fails (an open handle on Windows, a permission on POSIX): the
+        // delete stops halfway, exactly the crash-like state the rule exists for.
+        val failingDelete = Replacer(
+            UpdaterLog(root.resolve("log")), newId = { "id1" },
+            delete = { p -> if (p.fileName.toString() == "file") throw java.io.IOException("in use") else Files.delete(p) },
+        )
 
-            assertFalse(Files.exists(backup), "the meaningful name is gone at once")
-            assertTrue(Files.exists(trash), "what could not be deleted stays as trash")
-        } finally {
-            Files.setPosixFilePermissions(trash.resolve("sub"), PosixFilePermissions.fromString("rwxr-xr-x"))
-        }
+        failingDelete.discard(backup)
+
+        assertFalse(Files.exists(backup), "the meaningful name is gone at once")
+        assertTrue(Files.exists(trash.resolve("sub/file")), "what could not be deleted stays as trash")
         replacer(root).cleanTrash(root)
         assertFalse(Files.exists(trash), "and is removed by the next start's cleanup")
     }
@@ -82,6 +80,27 @@ class ReplacerTrashTest {
 
         replacer(root).cleanTrash(root)
         assertEquals(listOf(".hidden", "app", "x.trash-4"), children(root))
+    }
+
+    @Test
+    fun `a restore whose second rename fails puts the target back`(@TempDir root: Path) {
+        val target = root.resolve("app")
+        val backup = root.resolve("app.backup")
+        tree(target, "new")
+        tree(backup, "old")
+        val failing = Replacer(
+            UpdaterLog(root.resolve("log")), newId = { "id1" },
+            move = { from, to ->
+                if (from == backup) throw java.io.IOException("refused")
+                Files.move(from, to, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            },
+        )
+
+        org.junit.jupiter.api.assertThrows<java.io.IOException> { failing.restore(target, backup) }
+
+        assertEquals("new", target.resolve("sub/file").readText(), "never nothing under the name")
+        assertEquals("old", backup.resolve("sub/file").readText())
+        assertEquals(listOf("app", "app.backup"), children(root))
     }
 
     @Test

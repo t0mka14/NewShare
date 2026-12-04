@@ -11,13 +11,13 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.DisabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -55,6 +55,7 @@ class UpdaterBundleModeTest {
             downloader: FakeDownloader = FakeDownloader(),
             bundleMode: BundleMode? = mode,
             now: Instant = Instant.parse("2026-12-03T12:00:00Z"),
+            replacer: Replacer = Replacer(log),
         ) = Updater(
             layout = layout,
             fetcher = VersionFetcher {
@@ -62,12 +63,22 @@ class UpdaterBundleModeTest {
             },
             downloader = downloader,
             launcher = launcher,
-            replacer = Replacer(log),
+            replacer = replacer,
             log = log,
             stateStore = store,
             now = { now },
             bundleMode = bundleMode,
         )
+
+        /** A [Replacer] whose renames of [failFrom] into the trash fail — i.e. a restore of that
+         * target fails while the forward swap still works. The OS-neutral way to make one restore
+         * fail (no POSIX permissions, which Windows does not have). */
+        fun replacerFailingRestoreOf(failFrom: Path) = Replacer(log, move = { from, to ->
+            if (from == failFrom && to.fileName.toString().contains(Replacer.TRASH_INFIX)) {
+                throw java.io.IOException("simulated: rename of $from refused")
+            }
+            Files.move(from, to, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        })
 
         fun bundleMarker() = bundle.contents.resolve("marker").readText()
         fun jar() = layout.appDir.resolve("app.jar").readText()
@@ -186,8 +197,10 @@ class UpdaterBundleModeTest {
 
         assertEquals("new-bundle", f.bundleMarker())
         assertEquals("old-bundle", f.bundle.backup.resolve("Contents/marker").readText(), "kept until a confirmed launch")
-        val marker = f.layout.markerFile.readText()
-        assertTrue(marker.contains("\"bundleRoot\":\"${f.bundle.root.toAbsolutePath()}\""), marker)
+        val marker = kotlinx.serialization.json.Json.decodeFromString(
+            org.example.updater.model.UpdateMarker.serializer(), f.layout.markerFile.readText(),
+        )
+        assertEquals(f.bundle.root.toAbsolutePath().toString(), marker.components.single().bundleRoot)
         assertFalse(Files.exists(f.layout.markerFile.resolveSibling("update_pending.json.tmp")))
         val ledger = f.ledger()
         assertEquals("bv2", ledger.versionOf("bundle"))
@@ -257,23 +270,17 @@ class UpdaterBundleModeTest {
 
     @Test
     fun `a rollback that cannot finish keeps the marker for the next start`(@TempDir root: Path) {
-        assumeTrue(System.getProperty("user.name") != "root", "root ignores directory permissions")
-        val parentOf = { b: MacBundle -> b.root.parent }
-        val f = Fixture(root, installer = FakeBundleInstaller(afterInstall = { b ->
-            // The bundle is swapped; now its folder turns read-only (e.g. App Management).
-            Files.setPosixFilePermissions(parentOf(b), PosixFilePermissions.fromString("r-xr-xr-x"))
-        }))
+        val f = Fixture(root)
         f.store.save(oldLedger())
         val notAZip = "not-a-zip".toByteArray()
 
-        try {
-            f.updater(
-                VersionCheckResponse("1.0.1", listOf(appComponent.copy(checksum = sha256(notAZip)), bundleComponent("bv2"))),
-                FakeDownloader(payloads = mapOf(bundleUrl to bundleZip, appUrl to notAZip)),
-            ).run()
-        } finally {
-            Files.setPosixFilePermissions(parentOf(f.bundle), PosixFilePermissions.fromString("rwxr-xr-x"))
-        }
+        // The bundle swaps in; the app install then fails; rolling the bundle back is refused
+        // (on a Mac: e.g. App Management).
+        f.updater(
+            VersionCheckResponse("1.0.1", listOf(appComponent.copy(checksum = sha256(notAZip)), bundleComponent("bv2"))),
+            FakeDownloader(payloads = mapOf(bundleUrl to bundleZip, appUrl to notAZip)),
+            replacer = f.replacerFailingRestoreOf(f.bundle.root),
+        ).run()
 
         assertEquals("old-jar", f.jar(), "the app was rolled back")
         assertEquals("new-bundle", f.bundleMarker(), "the bundle could not be")
@@ -283,6 +290,39 @@ class UpdaterBundleModeTest {
         // The next start finishes the rollback.
         f.updater(null).run()
         assertEquals("old-bundle", f.bundleMarker())
+        assertFalse(Files.exists(f.layout.markerFile))
+    }
+
+    @Test
+    fun `without bundle mode too, a rollback that cannot finish keeps the marker`(@TempDir root: Path) {
+        // The Windows/Linux shape of the same rule: ffmpeg swaps, the app fails, ffmpeg's restore is refused.
+        val f = Fixture(root)
+        val ffmpegTarget = "native/ffmpeg/windows-x86_64"
+        val ffmpegDir = f.layout.installDir.resolve(ffmpegTarget)
+        Files.createDirectories(ffmpegDir)
+        Files.writeString(ffmpegDir.resolve("ffmpeg.exe"), "old-ffmpeg")
+        f.store.save(InstalledState(release = "1.0.0").withComponent("app", "app", "old", "t").withComponent("ffmpeg", ffmpegTarget, "old-f", "t"))
+        val ffmpegPayload = zip("ffmpeg.exe" to "new-ffmpeg")
+        val ffmpegUrl = "http://x/ffmpeg.zip"
+        val notAZip = "not-a-zip".toByteArray()
+
+        f.updater(
+            VersionCheckResponse("1.0.1", listOf(
+                appComponent.copy(checksum = sha256(notAZip)),
+                ComponentDescriptor("ffmpeg", ffmpegTarget, ffmpegUrl, sha256(ffmpegPayload)),
+            )),
+            FakeDownloader(payloads = mapOf(appUrl to notAZip, ffmpegUrl to ffmpegPayload)),
+            bundleMode = null,
+            replacer = f.replacerFailingRestoreOf(ffmpegDir),
+        ).run()
+
+        assertEquals("old-jar", f.jar())
+        assertEquals("new-ffmpeg", ffmpegDir.resolve("ffmpeg.exe").readText())
+        assertTrue(Files.exists(f.layout.markerFile))
+        assertEquals(1, f.launcher.launchCount)
+
+        f.updater(null, bundleMode = null).run()
+        assertEquals("old-ffmpeg", ffmpegDir.resolve("ffmpeg.exe").readText(), "the next start finishes the rollback")
         assertFalse(Files.exists(f.layout.markerFile))
     }
 
@@ -408,6 +448,7 @@ class UpdaterBundleModeTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = "translocation is a macOS path (/AppTranslocation/); bundle mode never runs on Windows")
     fun `a translocated bundle skips a release that needs it`(@TempDir root: Path) {
         val layout = InstallLayout(root.resolve("support"))
         Files.createDirectories(layout.appDir)
@@ -459,8 +500,11 @@ class UpdaterBundleModeTest {
             """{"version":2,"release":"$release","appliedAt":"x","previousRelease":"1.0.0","components":[${components.joinToString(",")}]}""",
         )
 
+    /** A path as a JSON string literal: Windows paths contain backslashes, which must be escaped. */
+    private fun jsonString(path: Path) = kotlinx.serialization.json.JsonPrimitive(path.toString()).toString()
+
     private fun bundleEntry(f: Fixture, root: Path = f.bundle.root) =
-        """{"id":"bundle","target":"@bundle","previousChecksum":"","previousVersion":"bv1","bundleRoot":"$root"}"""
+        """{"id":"bundle","target":"@bundle","previousChecksum":"","previousVersion":"bv1","bundleRoot":${jsonString(root)}}"""
 
     private val appEntry = """{"id":"app","target":"app","previousChecksum":"old-app-sum"}"""
 
@@ -542,18 +586,12 @@ class UpdaterBundleModeTest {
 
     @Test
     fun `a failed bundle restore still launches`(@TempDir root: Path) {
-        assumeTrue(System.getProperty("user.name") != "root", "root ignores directory permissions")
         val f = Fixture(root)
         Files.writeString(f.bundle.contents.resolve("marker"), "new-bundle")
         makeBundleBackup(f)
         marker(f, bundleEntry(f))
-        val parent = f.bundle.root.parent
-        Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("r-xr-xr-x"))
-        try {
-            f.updater(null).run()
-        } finally {
-            Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwxr-xr-x"))
-        }
+
+        f.updater(null, replacer = f.replacerFailingRestoreOf(f.bundle.root)).run()
 
         assertEquals("new-bundle", f.bundleMarker(), "the bundle could not be restored")
         assertTrue(Files.exists(f.bundle.backup), "and the backup is kept")

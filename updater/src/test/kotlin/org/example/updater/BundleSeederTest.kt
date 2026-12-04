@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.DisabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
@@ -166,6 +168,7 @@ class BundleSeederTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = "POSIX permissions; seeding is macOS bundle mode only")
     fun `a failed seed copy keeps the installed app`(@TempDir root: Path) {
         assumeTrue(System.getProperty("user.name") != "root", "root ignores file permissions")
         val f = Fixture(root)
