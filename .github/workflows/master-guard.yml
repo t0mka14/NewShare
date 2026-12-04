@@ -1,0 +1,27 @@
+name: master-guard
+
+# master only receives merges from old_ui: branch protection requires pull requests and this
+# check, so a change cannot reach master without being on old_ui first.
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  only-from-old_ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Source branch must be old_ui of this repository
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [[ "$HEAD_REF" != "old_ui" || "$HEAD_REPO" != "$REPO" ]]; then
+            echo "::error::master only accepts pull requests from $REPO:old_ui (this one is from $HEAD_REPO:$HEAD_REF). Put the change on old_ui first."
+            exit 1
+          fi
+          echo "OK: pull request from $REPO:old_ui"
