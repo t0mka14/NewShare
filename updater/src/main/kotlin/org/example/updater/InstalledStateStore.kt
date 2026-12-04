@@ -4,11 +4,8 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.example.updater.model.InstalledState
 import java.io.IOException
-import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.nio.file.StandardOpenOption
 
 /**
  * Reads and writes [InstalledState] at `<install_dir>/installed.json`.
@@ -35,18 +32,10 @@ class InstalledStateStore(private val file: Path, private val log: UpdaterLog) {
     }
 
     fun save(state: InstalledState) {
-        val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
         try {
-            FileChannel.open(temp, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                StandardOpenOption.TRUNCATE_EXISTING).use { channel ->
-                channel.write(java.nio.ByteBuffer.wrap(
-                    (json.encodeToString(InstalledState.serializer(), state) + "\n").toByteArray()))
-                channel.force(true)
-            }
-            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            AtomicFiles.write(file, json.encodeToString(InstalledState.serializer(), state) + "\n")
         } catch (e: IOException) {
             log.error("Could not write installed.json", e)
-            runCatching { Files.deleteIfExists(temp) }
         }
     }
 }

@@ -2,9 +2,11 @@ package org.example.updater
 
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.Comparator
+import java.util.UUID
 import java.util.zip.ZipInputStream
 
 /**
@@ -17,20 +19,34 @@ import java.util.zip.ZipInputStream
  *
  * A backup always sits beside its target as a `.backup` sibling, so `app/` → `app.backup/` keeps
  * the exact name and location [BackupDecision] and the docs already describe.
+ *
+ * **Nothing is ever deleted under a meaningful name.** A recursive delete is not atomic: a crash
+ * halfway leaves a half-deleted tree, and under the name `app/`, `Recita.app` or `app.backup/`
+ * that is a bricked install or a corrupt backup that recovery would then restore. Every delete
+ * here first renames the tree atomically to a `.<name>.trash-<uuid>` sibling (same directory, so
+ * the rename is atomic) and only then deletes it. Leftover trash from a crash is removed at the
+ * next start ([cleanTrash]).
  */
-class Replacer(private val log: UpdaterLog) {
+class Replacer(
+    private val log: UpdaterLog,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+) {
 
     fun backupPathFor(target: Path): Path =
         target.resolveSibling(target.fileName.toString() + ".backup")
 
+    fun trashPathFor(path: Path): Path =
+        path.resolveSibling(".${path.fileName}$TRASH_INFIX${newId()}")
+
     /**
-     * Renames [target] out of the way to [backup], deleting any pre-existing stale backup first.
+     * Renames [target] out of the way to [backup]. A stale [backup] is discarded first (normally
+     * the updater has already done that before writing the marker; this stays defensive).
      * Returns false when there was nothing to move — a first-time install of a component that does
      * not exist yet, which is not an error.
      */
     fun moveAside(target: Path, backup: Path): Boolean {
-        if (Files.exists(backup)) deleteRecursively(backup)
-        if (!Files.exists(target)) return false
+        if (exists(backup)) discard(backup)
+        if (!exists(target)) return false
         target.parent?.let { Files.createDirectories(it) }
         Files.move(target, backup, StandardCopyOption.ATOMIC_MOVE)
         return true
@@ -51,15 +67,60 @@ class Replacer(private val log: UpdaterLog) {
         markExecutables(target)
     }
 
-    /** Restores [backup] over [target]. */
+    /**
+     * Restores [backup] over [target]: target → trash, backup → target, then delete the trash. If
+     * the second rename fails the target is put back, so the call never ends with nothing under
+     * [target] if it can help it.
+     */
     fun restore(target: Path, backup: Path) {
-        if (!Files.exists(backup)) return
-        if (Files.exists(target)) deleteRecursively(target)
-        target.parent?.let { Files.createDirectories(it) }
-        Files.move(backup, target, StandardCopyOption.ATOMIC_MOVE)
+        if (!exists(backup)) return
+        var trash: Path? = null
+        if (exists(target)) {
+            trash = trashPathFor(target)
+            Files.move(target, trash, StandardCopyOption.ATOMIC_MOVE)
+        }
+        try {
+            target.parent?.let { Files.createDirectories(it) }
+            Files.move(backup, target, StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: IOException) {
+            if (trash != null) runCatching { Files.move(trash, target, StandardCopyOption.ATOMIC_MOVE) }
+            throw e
+        }
+        trash?.let { deleteTrash(it) }
     }
 
-    fun discard(backup: Path) = deleteRecursively(backup)
+    /** Removes [path] (file or tree) via an atomic rename to a trash sibling. */
+    fun discard(path: Path) {
+        if (!exists(path)) return
+        val trash = trashPathFor(path)
+        Files.move(path, trash, StandardCopyOption.ATOMIC_MOVE)
+        deleteTrash(trash)
+    }
+
+    /**
+     * Deletes leftover `.<name>.trash-*` entries directly inside [dir]. With [ownerName] only those
+     * of that one sibling (`.<ownerName>.trash-*`) — used beside the bundle, where other apps' files
+     * live. Never throws.
+     */
+    fun cleanTrash(dir: Path, ownerName: String? = null) {
+        if (!Files.isDirectory(dir)) return
+        val prefix = ownerName?.let { ".$it$TRASH_INFIX" }
+        runCatching {
+            Files.list(dir).use { entries ->
+                entries.filter { entry ->
+                    val name = entry.fileName.toString()
+                    if (prefix != null) name.startsWith(prefix) else TRASH_NAME.matches(name)
+                }.toList()
+            }.forEach { deleteTrash(it) }
+        }.onFailure { log.warn("Could not list $dir for leftover trash: ${it.describe()}") }
+    }
+
+    private fun deleteTrash(trash: Path) {
+        runCatching { deleteRecursively(trash) }
+            .onFailure { log.warn("Could not delete $trash (removed at the next start): ${it.describe()}") }
+    }
+
+    private fun exists(path: Path) = Files.exists(path, LinkOption.NOFOLLOW_LINKS)
 
     /**
      * Restores the executable bit that the zip round-trip drops.
@@ -106,8 +167,9 @@ class Replacer(private val log: UpdaterLog) {
         return filesWritten
     }
 
+    /** Only ever called on trash (or on nothing meaningful). Does not follow symlinks. */
     private fun deleteRecursively(dir: Path) {
-        if (!Files.exists(dir)) return
+        if (!exists(dir)) return
         Files.walk(dir).use { stream ->
             stream.sorted(Comparator.reverseOrder()).forEach(Files::delete)
         }
@@ -126,12 +188,18 @@ class Replacer(private val log: UpdaterLog) {
         true
     } catch (e: IOException) {
         log.error("Replacement failed, rolling back to previous app", e)
-        deleteRecursively(layout.appDir)
-        restore(layout.appDir, layout.backupDir)
+        if (exists(layout.backupDir)) restore(layout.appDir, layout.backupDir) else discard(layout.appDir)
         false
     }
 
     fun restoreBackup(layout: InstallLayout) = restore(layout.appDir, layout.backupDir)
 
     fun deleteBackup(layout: InstallLayout) = discard(layout.backupDir)
+
+    companion object {
+        const val TRASH_INFIX = ".trash-"
+
+        /** `.<name>.trash-<id>`. */
+        val TRASH_NAME = Regex("""^\..+\.trash-[A-Za-z0-9-]+$""")
+    }
 }

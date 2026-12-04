@@ -15,6 +15,9 @@ dependencies {
     // later, so it uses java.net.http.HttpClient instead of Ktor. kotlinx.serialization.json is
     // the one extra runtime dep, needed to decode VersionCheckResponse/AppVersionFile/UpdateMarker.
     implementation(libs.kotlinx.serialization.json)
+    // macOS bundle mode: @CFunction chdir/execv (src/main/java/.../mac/MacExec.java). compileOnly —
+    // native-image provides the SDK when building the image; on a plain JVM it is never loaded.
+    compileOnly(libs.graalvm.nativeimage)
 
     testImplementation(libs.junit.jupiter.api)
     testImplementation(libs.kotlin.test)

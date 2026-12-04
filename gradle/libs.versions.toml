@@ -18,8 +18,14 @@ graalvm-buildtools = "1.1.12"
 # :shared and :updater compile to, which is the Gradle JVM (temurin 25) — a GraalVM 21
 # native-image cannot read major-69 class files.
 graalvm-jdk = "25"
+# GraalVM SDK API (org.graalvm.nativeimage / org.graalvm.word) for :updater's macOS @CFunction
+# chdir/execv bindings. compileOnly: native-image supplies the classes at image build time. Kept on
+# the 25.0 line to match graalvm-jdk; the API used (CFunction, CTypeConversion, UnmanagedMemory,
+# Platform, ProcessProperties) is stable across 25.x.
+graalvm-sdk = "25.0.1"
 
 [libraries]
+graalvm-nativeimage = { module = "org.graalvm.sdk:nativeimage", version.ref = "graalvm-sdk" }
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "compose" }
