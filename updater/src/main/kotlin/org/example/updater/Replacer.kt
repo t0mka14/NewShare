@@ -30,6 +30,11 @@ import java.util.zip.ZipInputStream
 class Replacer(
     private val log: UpdaterLog,
     private val newId: () -> String = { UUID.randomUUID().toString() },
+    /** Every rename goes through here (atomic, same directory). A seam so tests can make a
+     * specific rename fail on any OS, without POSIX permissions. */
+    private val move: (from: Path, to: Path) -> Unit = { from, to -> Files.move(from, to, StandardCopyOption.ATOMIC_MOVE) },
+    /** Every single-entry delete goes through here; same reason. */
+    private val delete: (Path) -> Unit = Files::delete,
 ) {
 
     fun backupPathFor(target: Path): Path =
@@ -48,7 +53,7 @@ class Replacer(
         if (exists(backup)) discard(backup)
         if (!exists(target)) return false
         target.parent?.let { Files.createDirectories(it) }
-        Files.move(target, backup, StandardCopyOption.ATOMIC_MOVE)
+        move(target, backup)
         return true
     }
 
@@ -77,13 +82,13 @@ class Replacer(
         var trash: Path? = null
         if (exists(target)) {
             trash = trashPathFor(target)
-            Files.move(target, trash, StandardCopyOption.ATOMIC_MOVE)
+            move(target, trash)
         }
         try {
             target.parent?.let { Files.createDirectories(it) }
-            Files.move(backup, target, StandardCopyOption.ATOMIC_MOVE)
+            move(backup, target)
         } catch (e: IOException) {
-            if (trash != null) runCatching { Files.move(trash, target, StandardCopyOption.ATOMIC_MOVE) }
+            if (trash != null) runCatching { move(trash, target) }
             throw e
         }
         trash?.let { deleteTrash(it) }
@@ -93,7 +98,7 @@ class Replacer(
     fun discard(path: Path) {
         if (!exists(path)) return
         val trash = trashPathFor(path)
-        Files.move(path, trash, StandardCopyOption.ATOMIC_MOVE)
+        move(path, trash)
         deleteTrash(trash)
     }
 
@@ -171,7 +176,7 @@ class Replacer(
     private fun deleteRecursively(dir: Path) {
         if (!exists(dir)) return
         Files.walk(dir).use { stream ->
-            stream.sorted(Comparator.reverseOrder()).forEach(Files::delete)
+            stream.sorted(Comparator.reverseOrder()).forEach { delete(it) }
         }
     }
 

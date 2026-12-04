@@ -17,8 +17,6 @@ class FakeBundleInstaller(
     private val prepareResult: BundlePrepareResult? = null,
     private val installFails: Boolean = false,
     private val relaunchSucceeds: Boolean = true,
-    /** Runs right after a successful install, e.g. to make the next rollback step fail. */
-    private val afterInstall: (MacBundle) -> Unit = {},
 ) : BundleInstaller {
     val prepared = mutableListOf<Path>()
     val expectedVersions = mutableListOf<String?>()
@@ -39,7 +37,6 @@ class FakeBundleInstaller(
     override fun install(staged: Path, bundle: MacBundle) {
         if (installFails) throw IOException("simulated install failure (e.g. App Management)")
         Files.move(staged, bundle.root, StandardCopyOption.ATOMIC_MOVE)
-        afterInstall(bundle)
     }
 
     override fun cleanup(bundle: MacBundle) {
