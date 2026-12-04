@@ -7,7 +7,13 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.DisabledOnOs
+import org.junit.jupiter.api.condition.OS
 import java.nio.file.Path
+
+/** Bundle detection and its paths are macOS (`/`-separated) semantics; bundle mode never runs on
+ * Windows, so those cases are gated there and run on Linux and macOS. */
+private const val MAC_PATHS = "macOS path semantics; bundle mode never runs on Windows"
 
 class MacBundleTest {
 
@@ -16,12 +22,14 @@ class MacBundleTest {
     // -- detection -----------------------------------------------------------------------------
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = MAC_PATHS)
     fun `the main executable of an app bundle is bundle mode`() {
         val bundle = MacBundle.detect("/Applications/Recita.app/Contents/MacOS/recita", mac)
         assertEquals(Path.of("/Applications/Recita.app"), bundle?.root)
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = MAC_PATHS)
     fun `a renamed bundle or one in a user folder still is`() {
         assertEquals(
             Path.of("/Users/a/Apps/Recita 2.app"),
@@ -30,6 +38,7 @@ class MacBundleTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = MAC_PATHS)
     fun `the nearest enclosing app wins for nested bundles`() {
         val bundle = MacBundle.detect("/Applications/Outer.app/Contents/Resources/Inner.app/Contents/MacOS/recita", mac)
         assertEquals(Path.of("/Applications/Outer.app/Contents/Resources/Inner.app"), bundle?.root)
@@ -52,6 +61,7 @@ class MacBundleTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = MAC_PATHS)
     fun `a bundle-shaped path on another OS is not bundle mode`() {
         val path = "/Applications/Recita.app/Contents/MacOS/recita"
         assertNull(MacBundle.detect(path, "Linux"))
@@ -73,6 +83,7 @@ class MacBundleTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = MAC_PATHS)
     fun `launch command mirrors the app jvm args and points into the bundle`() {
         val bundle = MacBundle(Path.of("/Applications/Recita.app"))
         val command = bundle.launchCommand(Path.of("/Users/a/Library/Application Support/Recita"))
@@ -93,6 +104,7 @@ class MacBundleTest {
     // -- translocation and writability ---------------------------------------------------------
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = MAC_PATHS)
     fun `a translocated bundle cannot be replaced`() {
         val bundle = MacBundle(Path.of("/private/var/folders/xy/T/AppTranslocation/1234-ABCD/d/Recita.app"))
         assertTrue(bundle.isTranslocated)
@@ -118,6 +130,7 @@ class MacBundleTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS, disabledReason = MAC_PATHS)
     fun `detection keeps the executable name for the self-test`() {
         assertEquals("recita", MacBundle.detect("/Applications/Recita.app/Contents/MacOS/recita", mac)?.executableName)
         assertEquals("other", MacBundle.detect("/Applications/Recita.app/Contents/MacOS/other", mac)?.executableName)
