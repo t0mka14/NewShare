@@ -185,13 +185,83 @@ files:
 Each has a `.sha256` sidecar. No file name is shared between the platforms; the `release` job
 refuses to create the draft if one ever is. Without the signing secrets the Mac build is ad-hoc
 signed (pilot: users confirm "Open Anyway" once). See
-[`packaging-and-deployment.md`](packaging-and-deployment.md) §1c for the secrets. Publishing the
-macOS files to share_web is not wired into `release.sh` yet.
+[`packaging-and-deployment.md`](packaging-and-deployment.md) §1c for the secrets.
 
 The workflow uploads every file to a draft release.
 If that upload fails part-way, the draft is left partial. Delete it by hand
 (`gh release delete vX.Y.Z`) before re-running the workflow, which refuses to overwrite an
 existing release for the tag.
+
+### Publishing a CI release (both platforms)
+
+The CI runners cannot reach share_web, so publishing stays manual, from a machine that has `gh`
+(logged in, repo member), `ssh share_web` and Python 3 (Git Bash on Windows works):
+
+```bash
+tools/release/release.sh 1.0.3 --from-github --dry-run   # download + every check, uploads nothing
+tools/release/release.sh 1.0.3 --from-github             # the real thing
+```
+
+`--from-github` runs `gh release download v1.0.3` (the draft is fine) into
+`packaging/build/release/1.0.3/` (wiped first), then follows the `--no-build` path for **both**
+platforms. Per platform it checks that
+
+- every artifact and its `.sha256` sidecar exist and match (list below);
+- the manifest is valid JSON, for this release and platform, names the expected components, and
+  every component artifact is present with a matching checksum;
+- the baked updater endpoint is production: `updater.properties` in the install bundle (Windows) or
+  at `Recita.app/Contents/Resources/updater.properties` inside `Recita-macosx-arm64.app.zip` (Mac),
+  and the `serverBaseUrl` baked into `app.jar`, both equal the production server;
+- the seed `installed.json` (Windows: in the install zip; Mac: `Recita.app/Contents/Resources/seed/`)
+  has `release` = the release, and every component `version` in the manifest (the Mac `bundle`)
+  equals the seed's version for that component, else the updater would reject the bundle and
+  blacklist the release.
+
+- on Mac, the seed's `app` checksum equals the sha256 of `app-macosx-arm64.zip`;
+- every sidecar names its own file and carries that file's hash.
+
+What the script does **not** inspect: the DMG's contents, and `seed/app/app.jar` inside the bundle
+(CI builds both from the same app zip and signs them in the same job). `--dry-run` skips every
+server check (reachability, "already published", "newer than live", the platform guard below), so
+run `--check-only` as well (without `--dry-run`) before the real publish. `gh` must be logged in as
+a repo member with write access, because only they can see and download a draft release; run it with
+a current release of `gh` (developed against 2.x; the minimum version that downloads drafts was not
+verified).
+
+`--from-github` refuses any `--server` other than production, and a CI build baked for anything else
+fails the endpoint check. A test-container release must be built locally (see Test releases).
+
+| Platform | Artifacts (each with `.sha256`) |
+|---|---|
+| `windows-x86_64` | `app-windows-x86_64.zip`, `runtime-windows-x86_64.zip`, `ffmpeg-windows-x86_64.zip`, `install-recita-windows-x64.zip`, `manifest-windows-x86_64.json` |
+| `macosx-arm64` | `app-macosx-arm64.zip`, `Recita-macosx-arm64.app.zip`, `install-recita-macosx-arm64.dmg`, `manifest-macosx-arm64.json` |
+
+Then one atomic upload: both platforms go into `releases/.incoming-<v>/`, are checksummed there,
+and renamed to `<v>/` in one step, so no client ever sees one platform without the other. After
+the rename the live endpoint is checked for **each** platform (`/api/version/latest?platform=...`):
+release number, every component's checksum and size, the installer's size, and the component
+`version` (the Mac `bundle` must be served with the version the manifest declares). If any platform
+fails, the whole release is withdrawn (`.failed-<v>-<timestamp>`).
+
+**Which platforms a run covers.** `--from-github` always means both (override with
+`--platforms`). A local build produces only the host platform, so `release.sh <v>` and the Gradle
+`publishWindowsRelease` handle `windows-x86_64` only; a version published that way has no Mac
+files (clients on Mac get an empty component list). Selecting other platforms with a local build
+is refused.
+
+**Never silently drop a platform.** The backend picks "latest" from the newest version directory
+whatever the platform, and serves the install links (`/version/download/latest/<installer>`) only
+from that directory. A Windows-only 1.0.4 after a both-platform 1.0.3 would therefore leave Mac
+with an empty component list (no updates) and a 404 on the DMG's `latest` link. Before building or
+uploading, the script asks the live server about every known platform and refuses when one that has
+components is missing from this run. `--allow-dropping-platform` overrides that, knowingly.
+
+If the ssh connection drops, or the script is interrupted (Ctrl-C, SIGTERM) after the release was
+renamed into place but before its live check passed, the script withdraws it again on exit. If it
+cannot reach the server to do so it says so: then check `releases/` by hand.
+
+With `--no-build` choose platforms explicitly, e.g.
+`--no-build --platforms windows-x86_64,macosx-arm64` for a directory you assembled yourself.
 
 ## Running the script directly
 
@@ -201,11 +271,13 @@ existing release for the tag.
 tools/release/release.sh 1.0.2 --check-only                  # only the server checks
 tools/release/release.sh 1.0.2 --dry-run                     # build + local checks, no upload
 tools/release/release.sh 1.0.2 --no-build                    # publish an existing build
+tools/release/release.sh 1.0.3 --from-github [--dry-run]     # CI draft release, both platforms
+tools/release/release.sh 1.0.3 --verify-live --no-build      # only re-run the live-endpoint check
 tools/release/release.sh --help
 ```
 
-Options: `--server URL` (default malenia), `--verify-api URL` (default internal :10001/api),
-`--host ALIAS` (default `share_web`). Gradle equivalents: `-PserverBaseUrl`, `-PreleaseVerifyApi`,
+Options: `--from-github`, `--platforms a,b`, `--server URL` (default malenia), `--verify-api URL`
+(default internal :10001/api), `--host ALIAS` (default `share_web`). Gradle equivalents: `-PserverBaseUrl`, `-PreleaseVerifyApi`,
 `-PbashPath` (if Git Bash is not in `C:\Program Files\Git`).
 
 ## When it fails
@@ -238,4 +310,4 @@ Options: `--server URL` (default malenia), `--verify-api URL` (default internal 
 | Updater log on a client | `<install_dir>/updater.log` |
 
 Linux: `:packaging:releaseLinuxX64` still exists (on a Linux host), but there is no Linux publish
-task. `release.sh` is Windows-only (`PLATFORM`/`BUNDLE` at its top).
+task, and `release.sh` knows only the Windows and macOS platforms (`platform_artifacts` at its top).
