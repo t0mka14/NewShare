@@ -351,6 +351,14 @@ if [[ $FROM_GITHUB -eq 1 ]]; then
   command -v gh >/dev/null 2>&1 || die "--from-github needs the gh CLI"
   step "downloading release v$version from GitHub into $out"
   # Always a fresh directory: a stale file from an earlier download must never be checked or uploaded.
+  # Only master is released: the tag must point at a commit that master contains (the CI release
+  # job refuses other tags too; this also catches a release created by hand).
+  tag_on_master=$(cd "$root" && gh api "repos/{owner}/{repo}/compare/v$version...master" --jq .status) \
+    || die "cannot compare tag v$version with master on GitHub"
+  case "$tag_on_master" in
+    ahead|identical) ;;
+    *) die "tag v$version is not on master (GitHub compare: $tag_on_master); releases are tagged on master only" ;;
+  esac
   rm -rf "$out"; mkdir -p "$out"
   (cd "$root" && gh release download "v$version" -D "$out") || die "gh release download v$version failed"
 elif [[ $BUILD -eq 1 ]]; then
@@ -415,5 +423,10 @@ for p in "${PLATFORMS[@]}"; do live_check "$p" || live_ok=0; done
 LIVE_PENDING=0
 
 step "published $version"
+if [[ $FROM_GITHUB -eq 1 ]]; then
+  # The GitHub Release stays a draft until the server serves it; now make it the Latest release.
+  (cd "$root" && gh release edit "v$version" --draft=false --latest) \
+    || echo "release: WARNING: $version is live, but marking GitHub release v$version as published failed; run: gh release edit v$version --draft=false --latest" >&2
+fi
 echo "Clients reach it through $SERVER. From a network that reaches it, check:"
 for p in "${PLATFORMS[@]}"; do echo "  curl '$SERVER/api/version/latest?platform=$p'"; done

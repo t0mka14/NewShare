@@ -171,6 +171,14 @@ ssh share_web 'mv /srv/task-protocoller/releases/1.0.2 /srv/task-protocoller/rel
 
 ## CI draft releases
 
+**Branches.** `old_ui` is the development line, and `master` is the release line.
+- A push to `old_ui` builds, tests, and replaces the rolling **`latest-build`** pre-release. Its version is the highest `v*` tag so far, or `1.0.0` before the first tag. That number is never above the next release, so an install from `latest-build` still updates to the next real release.
+- A push to `master` builds and tests only.
+- A release starts as a merge of `old_ui` into `master`. Then tag the merge commit `vX.Y.Z` and push the tag.
+  - CI refuses a tag that is not on `master`, and so does `release.sh --from-github`.
+  - The GitHub Release stays a draft until `release.sh X.Y.Z --from-github` has published it to share_web and the live check passed. Then the script marks it published and Latest.
+- A fix made on `master` must be merged back into `old_ui`.
+
 Tag builds (`vX.Y.Z`) are built by the CI workflow (`.github/workflows/release.yml`): the `windows`
 job builds the Windows files above, and the `macos` job (Apple Silicon runner) builds the macOS
 files:
