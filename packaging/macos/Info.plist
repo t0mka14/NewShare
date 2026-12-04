@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template for Recita.app/Contents/Info.plist, filled in by :packaging:stageMacApp, which replaces
+  two tokens (written between at-signs below):
+    RELEASE_VERSION  the release this bundle was built in (x.y.z). CFBundleVersion must be at most
+                     three dot-separated integers, so it cannot carry the bundle hash.
+    BUNDLE_VERSION   the bundle's version identity (a short hex hash, see bundleVersion in
+                       packaging/build.gradle.kts). It equals the manifest's `bundle` component
+                       version and the seed installed.json's @bundle version.
+  The app.jar that runs lives in ~/Library/Application Support/Recita and updates on its own, so
+  CFBundleShortVersionString names the release that shipped this bundle, not the running app.
+-->
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleIdentifier</key>
+    <string>cz.cvut.recita</string>
+    <key>CFBundleName</key>
+    <string>Recita</string>
+    <key>CFBundleDisplayName</key>
+    <string>Recita</string>
+    <key>CFBundleExecutable</key>
+    <string>recita</string>
+    <key>CFBundleIconFile</key>
+    <string>sami.icns</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@RELEASE_VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@RELEASE_VERSION@</string>
+    <key>RecitaBundleVersion</key>
+    <string>@BUNDLE_VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.medical</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Recita records the participant's voice during the recording tasks.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Recita records video of the participant during the recording tasks.</string>
+</dict>
+</plist>
