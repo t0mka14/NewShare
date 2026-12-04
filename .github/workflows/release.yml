@@ -4,8 +4,8 @@ on:
   push:
     tags: ['v*.*.*']
     # Branch builds refresh the rolling 'latest-build' pre-release (job latest-build).
-    # TEMPORARY: before merging to master, replace this list with [master].
-    branches: [ci-mac-release, inc3-mac-packaging]
+    # old_ui is the working line and will replace master. TEMPORARY: drop ci-mac-release once merged.
+    branches: [old_ui, master, ci-mac-release]
   workflow_dispatch:
     inputs:
       version:
@@ -38,7 +38,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then V="${REF_NAME#v}"
-          elif [[ "$EVENT_NAME" == "push" ]]; then V="1.250.$RUN_NUMBER"  # TEMPORARY branch test build (Compose: DMG MAJOR > 0, MSI MINOR <= 255)
+          elif [[ "$EVENT_NAME" == "push" ]]; then V="1.250.$RUN_NUMBER"  # CI branch build, never published to share_web (Compose: DMG MAJOR > 0, MSI MINOR <= 255)
           else V="$INPUT_VERSION"; fi
           if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version '$V' is not plain x.y.z"; exit 1
@@ -115,7 +115,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then V="${REF_NAME#v}"
-          elif [[ "$EVENT_NAME" == "push" ]]; then V="1.250.$RUN_NUMBER"  # TEMPORARY branch test build (Compose: DMG MAJOR > 0, MSI MINOR <= 255)
+          elif [[ "$EVENT_NAME" == "push" ]]; then V="1.250.$RUN_NUMBER"  # CI branch build, never published to share_web (Compose: DMG MAJOR > 0, MSI MINOR <= 255)
           else V="$INPUT_VERSION"; fi
           if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version '$V' is not plain x.y.z"; exit 1
