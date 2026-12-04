@@ -23,6 +23,10 @@ data class InstalledState(
      * server offers a different one, which is what stops a broken release from being rolled back
      * and re-applied on every single launch. */
     val failedReleases: List<String> = emptyList(),
+    /** When a bundle swap last failed for a *local* reason (permissions, App Management, a failed
+     * rename) — not a bad release. Releases that need the bundle are skipped for a cool-down after
+     * it, so the ~200 MB bundle is not re-downloaded on every launch. Cleared by a successful swap. */
+    val bundleSwapFailedAt: String? = null,
 ) {
     fun checksumOf(id: String): String? = components[id]?.checksum
 

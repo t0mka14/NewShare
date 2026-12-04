@@ -40,6 +40,9 @@ data class MarkedComponent(
     val previousChecksum: String? = null,
     /** The ledger's version for this component before the swap, if it recorded one. */
     val previousVersion: String? = null,
+    /** `@bundle` only: the absolute path of the bundle that was swapped. Recovery restores *that*
+     * path even if the user has since moved or renamed the app. */
+    val bundleRoot: String? = null,
 ) {
     /** Whether the ledger knew this component before the swap. */
     val wasInstalled: Boolean get() = previousChecksum != null || previousVersion != null

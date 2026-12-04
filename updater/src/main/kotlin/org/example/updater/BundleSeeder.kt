@@ -57,7 +57,13 @@ class BundleSeeder(
     private fun copySeedApp() {
         val incoming = layout.installDir.resolve("app.seeding")
         replacer.discard(incoming)
-        copyTree(bundle.seedAppDir, incoming)
+        try {
+            copyTree(bundle.seedAppDir, incoming)
+        } catch (e: Exception) {
+            // The installed app has not been touched yet; just drop the partial copy.
+            runCatching { replacer.discard(incoming) }
+            throw e
+        }
         val hadOld = replacer.moveAside(layout.appDir, layout.backupDir)
         try {
             Files.move(incoming, layout.appDir, StandardCopyOption.ATOMIC_MOVE)
@@ -118,11 +124,16 @@ class BundleSeeder(
  * - **`app` entries** only when the seed app was just installed ([seededApp]).
  * - Anything else in the seed is ignored: seeding installs nothing else.
  *
- * The release only moves when the app was seeded, and never backwards.
+ * The release only moves when the app was seeded, and never backwards. When the `@bundle` entry
+ * changes but the app was *not* seeded (e.g. an older DMG dragged over a newer install), the
+ * release is cleared: otherwise "installed release ≥ server release" would stop the next check
+ * from comparing components, and the older bundle would keep running a newer app until the next
+ * release.
  */
 object SeedLedgerMerge {
     fun merge(current: InstalledState, seed: InstalledState, seededApp: Boolean, at: String): InstalledState {
         var merged = current
+        var bundleChanged = false
         if (seededApp && seed.components.values.none { it.target == "app" }) {
             // The app on disk is now the seed's, which the seed ledger does not describe: forget
             // the old entry so the next check re-syncs the app instead of trusting a stale checksum.
@@ -137,8 +148,10 @@ object SeedLedgerMerge {
             }
             if (take) {
                 merged = merged.withComponent(id, entry.target, entry.checksum, entry.installedAt.ifBlank { at }, entry.version)
+                if (entry.target == ComponentTarget.BUNDLE) bundleChanged = true
             }
         }
+        if (bundleChanged && !seededApp) return merged.copy(release = null)
         if (seededApp && seed.release != null) {
             val seedRelease = AppVersion.parse(seed.release)
             val currentRelease = current.release?.let { AppVersion.parse(it) }

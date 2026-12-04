@@ -117,6 +117,20 @@ class MacBundleTest {
         assertNull(MacBundle(Path.of("/Applications/Recita.app")).replaceBlocker { true })
     }
 
+    @Test
+    fun `detection keeps the executable name for the self-test`() {
+        assertEquals("recita", MacBundle.detect("/Applications/Recita.app/Contents/MacOS/recita", mac)?.executableName)
+        assertEquals("other", MacBundle.detect("/Applications/Recita.app/Contents/MacOS/other", mac)?.executableName)
+    }
+
+    @Test
+    fun `looks bundled catches paths detection rejected`() {
+        assertTrue(MacBundle.looksBundled("/Applications/Recita.app/Contents/MacOS/sub/recita"))
+        assertTrue(MacBundle.looksBundled("Recita.app/Contents/MacOS/recita"))
+        assertFalse(MacBundle.looksBundled("/usr/local/bin/recita"))
+        assertFalse(MacBundle.looksBundled(null))
+    }
+
     // -- seed decision -------------------------------------------------------------------------
 
     private val v1 = AppVersion(1, 0, 0)

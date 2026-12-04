@@ -4,10 +4,12 @@ import org.example.updater.model.InstalledState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.readText
 
 /** Seeding against a fake bundle and support dir under `@TempDir`. */
@@ -93,7 +95,11 @@ class BundleSeederTest {
     fun `a newer install is never downgraded and its release is not moved back`(@TempDir root: Path) {
         val f = Fixture(root)
         f.installed("1.0.5")
-        f.store.save(InstalledState(release = "1.0.5").withComponent("app", "app", "newer-sum", "t"))
+        f.store.save(
+            InstalledState(release = "1.0.5")
+                .withComponent("app", "app", "newer-sum", "t")
+                .withComponent("bundle", "@bundle", "", "t", "bv2"),
+        )
         f.seed("1.0.3", ledger = seedLedger)
 
         assertEquals(SeedAction.KEEP, f.seeder.seedIfNeeded())
@@ -159,7 +165,53 @@ class BundleSeederTest {
         assertEquals("bv2", f.store.load().versionOf("bundle"))
     }
 
+    @Test
+    fun `a failed seed copy keeps the installed app`(@TempDir root: Path) {
+        assumeTrue(System.getProperty("user.name") != "root", "root ignores file permissions")
+        val f = Fixture(root)
+        f.installed("1.0.0")
+        f.seed("1.0.3", ledger = seedLedger)
+        val unreadable = f.bundle.seedAppDir.resolve("unreadable.bin")
+        Files.writeString(unreadable, "x")
+        Files.setPosixFilePermissions(unreadable, PosixFilePermissions.fromString("---------"))
+        try {
+            assertEquals(SeedAction.KEEP, f.seeder.seedIfNeeded(), "a failed seed reports KEEP")
+        } finally {
+            Files.setPosixFilePermissions(unreadable, PosixFilePermissions.fromString("rw-r--r--"))
+        }
+
+        assertEquals("installed-jar", f.jar())
+        assertFalse(Files.exists(f.layout.installDir.resolve("app.seeding")), "the partial copy is dropped")
+        assertFalse(Files.exists(f.layout.backupDir))
+        assertNull(f.store.load().release, "the ledger is not touched when seeding failed")
+    }
+
+    @Test
+    fun `a malformed seed ledger still seeds the app`(@TempDir root: Path) {
+        val f = Fixture(root)
+        f.seed("1.0.3", ledger = "{this is not json")
+
+        assertEquals(SeedAction.INSTALL_MISSING, f.seeder.seedIfNeeded())
+
+        assertEquals("seed-jar", f.jar())
+        assertNull(f.store.load().checksumOf("app"))
+    }
+
     // -- pure merge ----------------------------------------------------------------------------
+
+    @Test
+    fun `a changed bundle entry without a seeded app clears the release`() {
+        val current = InstalledState(release = "1.0.5")
+            .withComponent("app", "app", "s", "t")
+            .withComponent("bundle", "@bundle", "", "t", "bv-newer")
+        val seed = InstalledState(release = "1.0.3").withComponent("bundle", "@bundle", "", "", "bv-older")
+
+        val merged = SeedLedgerMerge.merge(current, seed, seededApp = false, at = "now")
+
+        assertEquals("bv-older", merged.versionOf("bundle"))
+        assertNull(merged.release, "so the next check compares components instead of skipping as not newer")
+        assertEquals("s", merged.checksumOf("app"))
+    }
 
     @Test
     fun `merge keeps a matching bundle entry untouched`() {

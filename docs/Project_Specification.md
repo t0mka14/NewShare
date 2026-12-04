@@ -858,6 +858,28 @@ target platforms, Windows and macOS (macOS distribution requires signing/notariz
 packaging concern outside this document's scope). Anything beyond this (delta updates,
 channels, UI) is out of scope.
 
+**macOS (decision 68).** The app is `Recita.app`, whose main executable `Contents/MacOS/recita`
+is the updater. `Contents/` also holds `runtime/`, `native/ffmpeg/`, and
+`Resources/{updater.properties, seed/}`.
+- **Install dir**: `~/Library/Application Support/Recita` holds `app/`, `data/`, `installed.json`
+  and the marker. The updater launches java with that as its working directory, so the app needs
+  no path changes.
+- **`@bundle`**: the running bundle is a component with this special target. Bundle mode only;
+  anything else starting with `@` is rejected.
+- **Version identity**: a component may carry a `version`, which then replaces the checksum as
+  its identity.
+- **Seeding**: the bundle's `seed/app` is installed when `app/` is missing or older. It never
+  downgrades.
+- **Bundle swap**: the new bundle is verified (codesign, team, `recita --self-test`). The old one
+  becomes `.Recita.app.backup`, and `open -n <bundle> --args --post-bundle-swap` makes the new
+  updater only launch.
+- **Launch**: java is `execv`'d, so the process keeps the bundle's identity for the Dock and the
+  TCC prompts.
+- **Skips**: a release that needs the bundle while it is translocated or read-only is skipped
+  whole.
+- **All platforms**: nothing is deleted under a meaningful name (rename to
+  `.<name>.trash-<uuid>`, then delete), and the marker is written durably before the first rename.
+
 ---
 
 ## 10. Testing Strategy
@@ -1704,6 +1726,26 @@ Error taxonomy (normative, inlined from the old plan):
       only matters when the remote `enableEditor` is true.
     - **Minimum 0.5 s kept** per clip; cuts may not touch the clip edges (move the boundary
       instead); zoom bottoms out at 2 s; undo/redo history is out of scope (restore and Reset).
+68. **macOS: a self-updating `Recita.app` with data outside the bundle (2026-12-03, §9,
+    `docs/dev/updater.md` "macOS bundle mode").** The native updater is the bundle's main
+    executable. The install dir (the app's `user.dir`) is `~/Library/Application Support/Recita`.
+    The bundle is one component with the special target `@bundle`.
+    - **Version identity for non-reproducible artifacts.** A component may carry an opaque
+      `version` (`^[A-Za-z0-9._-]{1,64}$`), compared instead of the checksum. The signed bundle
+      zip changes bytes on every build, and re-downloading it would re-trigger the mic/camera
+      prompts for an unsigned app. The checksum still verifies the download.
+    - **Swap with a self-test.** ditto extraction, `codesign --verify --deep --strict`, the same
+      TeamIdentifier when the current bundle has one, and `recita --self-test` of the new updater,
+      all before the marker. Afterwards `open -n` relaunches the new bundle with
+      `--post-bundle-swap`, so it only launches. (Rejected: launching java from the old updater,
+      which would leave the old updater's identity on the process.)
+    - **Release policy.** A release needing the bundle is skipped whole when the bundle is
+      translocated or not writable. A bundle failing verification blacklists the release. A
+      local swap failure starts a 24 h cool-down for bundle releases instead.
+    - **Never delete under a meaningful name; the marker is durable.** Deletes rename to
+      `.<name>.trash-<uuid>` first. The marker is written temp → fsync → atomic rename before the
+      first rename, and an unreadable marker restores every backup. This applies to every
+      component on every platform.
 
 **Still open:**
 

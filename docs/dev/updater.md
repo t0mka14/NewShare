@@ -195,6 +195,12 @@ Recita.app/Contents/{MacOS/recita, runtime/, native/ffmpeg/, Resources/{sami.icn
   Ledger merge (`SeedLedgerMerge`): `@bundle` entries always follow the running bundle's seed entry.
   The `app` entry and the release are taken only when the app was seeded, and the release never moves
   backwards. Other seed entries are ignored. In the seed ledger, `checksum`/`installedAt` are optional.
+  If the `@bundle` entry changes but the app was not seeded (for example, an older DMG dragged over a
+  newer install), the ledger's release is cleared, so the next check compares components.
+  A failed copy leaves the installed app untouched.
+  **Packaging contract (Increment 3):** the seed `installed.json`'s `bundle.version` must equal the
+  manifest's `bundleVersion` for that build. If they differ, every start re-downloads the bundle,
+  or skips a bundle update that was needed.
 - **`@bundle` target**: `ComponentTarget` resolves the special target `@bundle` to the running
   bundle's root, and only in bundle mode. Outside it, and for every other `@…` target, the release
   is rejected. The bundle is compared by `version`.
@@ -206,10 +212,19 @@ Recita.app/Contents/{MacOS/recita, runtime/, native/ffmpeg/, Resources/{sami.icn
   `java.util.zip`, which loses symlinks, modes and signatures). It must contain exactly one `*.app`
   with `Contents/Info.plist`, and `codesign --verify --deep --strict` must pass. If the current
   bundle has a TeamIdentifier (`codesign -dv`), the new one must have the same. A failure to read the
-  current signature fails closed. All of this happens before the marker is written. The swap then
-  renames the bundle to `.<name>.backup` and moves the new one into place. The marker, rollback and
-  recovery are the same as for every other component. The marker records `previousVersion` too, so a
-  restore reverts the ledger's version.
+  current signature fails closed. Finally the new bundle's own updater must pass
+  `Contents/MacOS/recita --self-test` (exit 0 within 60 s; the flag touches no file), because an
+  updater that cannot start could never recover anything. All of this happens before the marker is
+  written. The swap then renames the bundle to `.<name>.backup` and moves the new one into place.
+  The marker, rollback and recovery are the same as for every other component. The marker records
+  `previousVersion` and the swapped bundle's absolute `bundleRoot`. If the user moved the app
+  before recovery ran, recovery restores the recorded path when it is a `*.app` with a backup.
+  Otherwise it leaves the bundle alone and keeps the marker.
+- **Release policy for bundle failures**: a bundle that fails verification (checksum, structure,
+  codesign, team, self-test) **blacklists the release**. A *local* failure (cannot prepare, rename
+  refused, App Management) does not. Instead it records `bundleSwapFailedAt` in the ledger, and
+  releases that need the bundle are skipped for 24 h, so the bundle is not re-downloaded on every
+  start. App-only releases continue normally. A successful swap clears the cool-down.
 - **Relaunch**: after a successful bundle swap the updater runs
   `/usr/bin/open -n <bundle> --args --post-bundle-swap` and exits without launching java. The new
   bundle's updater sees `--post-bundle-swap` and only launches: the marker is still waiting for the
@@ -222,6 +237,32 @@ Recita.app/Contents/{MacOS/recita, runtime/, native/ffmpeg/, Resources/{sami.icn
   This is tried only in a native image on macOS. If execv returns, the same command is started as a
   child process with the same working directory. The bindings are `@Platforms(DARWIN)` behind a
   build-time-folded `Platform.includedIn(DARWIN)`, so Windows and Linux images never link them.
+- **No `/` install dir** (`Bootstrap`): on macOS, if the executable looks like it is inside an app
+  bundle but detection rejected it, or the install dir would be the filesystem root (a Finder launch
+  has `/` as its working directory), the updater writes `~/Library/Logs/Recita/updater.log` and exits
+  1 without launching anything.
+
+## Crash safety (all platforms)
+
+- **Nothing is deleted under a meaningful name.** `Replacer.discard`, `restore` and `moveAside` first
+  rename the tree atomically to a `.<name>.trash-<uuid>` sibling, then delete it. A crash mid-delete
+  therefore never leaves a half-deleted `app/`, `Recita.app` or `app.backup/`. Leftover trash is
+  removed at the next start: anything matching `.*.trash-*` in the install dir, plus that
+  component's own trash beside each component and beside the bundle.
+- **Stale backups are removed before the marker is written.** A backup next to a marker can
+  therefore only have been made by that apply.
+- **The marker is durable**: temp file → `force(true)` → atomic rename → fsync of the directory,
+  the same as `installed.json` (`AtomicFiles`). The install dir and the bundle's parent are fsynced
+  before the first swap rename.
+- **An empty or unparseable marker restores every backup that exists.** It also drops those ledger
+  entries and clears the release, so the next check re-syncs.
+- **Blacklisting needs evidence.** Recovery blacklists the marker's release only if something was
+  actually swapped (a backup existed, or a new component is on disk). A crash between writing the
+  marker and the first rename blacklists nothing.
+- **Duplicate component ids, or targets that repeat or nest, reject the whole release.**
+- **Known window:** between renaming the bundle to its backup and moving the new one in, a crash
+  leaves no app at the bundle's path, only `.Recita.app.backup`. The fix is
+  `renamex_np(RENAME_SWAP)`, an atomic exchange, through one more `@CFunction`. Not done yet.
 
 ## Why `java.net.http` instead of Ktor
 
@@ -253,7 +294,9 @@ loopback `com.sun.net.httpserver.HttpServer` — no mocking framework, no extern
 (detection, translocation, writability, launch command, seed decision table), `BundleSeederTest`,
 `ComponentTargetTest`, `UpdaterBundleModeTest` (version identity, skip-whole-release, swap,
 rollback, recovery through `FakeBundleInstaller`), `DittoBundleInstallerTest` (scripted
-ditto/codesign/open), `MacExecLauncherTest` (execv fallback) and `LedgerJsonCompatibilityTest`.
+ditto/codesign/open/self-test, plus the real process runner's timeout), `MacExecLauncherTest`
+(execv fallback), `BootstrapTest` (start-up wiring, post-swap, the macOS `/` guard),
+`ReplacerTrashTest` (trash-rename rule) and `LedgerJsonCompatibilityTest`.
 `AppVersionTest` (parsing, comparison, malformed-version handling) and `ComponentDescriptorJsonTest`
 live in `:shared` next to the models.
 

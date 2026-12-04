@@ -21,7 +21,11 @@ import java.nio.file.Path
  *
  * Everything here is pure path logic over an injected root, so it is unit-testable on any OS.
  */
-class MacBundle(val root: Path) {
+class MacBundle(
+    val root: Path,
+    /** The name of `Contents/MacOS/<exe>` — this updater. A new bundle's copy is self-tested. */
+    val executableName: String = DEFAULT_EXECUTABLE,
+) {
     val contents: Path = root.resolve("Contents")
     val resources: Path = contents.resolve("Resources")
     val propertiesFile: Path = resources.resolve("updater.properties")
@@ -83,6 +87,7 @@ class MacBundle(val root: Path) {
 
     companion object {
         const val APP_NAME = "Recita"
+        const val DEFAULT_EXECUTABLE = "recita"
 
         /** `~/Library/Application Support/Recita`. */
         fun supportDir(home: Path): Path =
@@ -106,8 +111,22 @@ class MacBundle(val root: Path) {
             val app = path.getName(n - 4).toString()
             if (macOs != "MacOS" || contents != "Contents") return null
             if (!app.endsWith(".app", ignoreCase = true) || app.length <= ".app".length) return null
-            return MacBundle(path.parent.parent.parent)
+            return MacBundle(path.parent.parent.parent, path.fileName.toString())
         }
+
+        /**
+         * True when [executable] sits under some `*.app/Contents/MacOS/` but [detect] did not accept
+         * it — on macOS that must not silently fall back to "install dir = working directory",
+         * because a Finder launch has `/` as its working directory.
+         */
+        fun looksBundled(executable: String?): Boolean =
+            executable != null && Regex("""\.app/Contents/MacOS/""", RegexOption.IGNORE_CASE).containsMatchIn(executable)
+
+        fun isMac(osName: String?): Boolean = osName.orEmpty().lowercase().let { it.contains("mac") || it.contains("darwin") }
+
+        /** Where bundle mode logs when it cannot even resolve its install dir. */
+        fun fallbackLogFile(home: Path): Path =
+            home.resolve("Library").resolve("Logs").resolve(APP_NAME).resolve("updater.log")
 
         /** The running process's bundle, if any. */
         fun current(): MacBundle? = detect(NativeImage.currentExecutable(), System.getProperty("os.name"))

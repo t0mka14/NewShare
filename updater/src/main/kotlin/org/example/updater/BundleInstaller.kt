@@ -1,11 +1,27 @@
 package org.example.updater
 
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.time.Duration
 import java.util.Comparator
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/** Outcome of [BundleInstaller.prepare]. The split decides the policy in [Updater]. */
+sealed interface BundlePrepareResult {
+    /** Extracted and verified; ready to be moved into place. */
+    data class Staged(val app: Path) : BundlePrepareResult
+
+    /** The *release* is bad (structure, signature, team, self-test): blacklist it. */
+    data class Rejected(val reason: String) : BundlePrepareResult
+
+    /** Something *local* went wrong (I/O, permissions): not the release's fault. */
+    data class Failed(val reason: String) : BundlePrepareResult
+}
 
 /**
  * The macOS-specific steps of replacing the running `.app` (component target `@bundle`). Behind an
@@ -14,11 +30,8 @@ import java.util.concurrent.TimeUnit
  * other component, so marker/backup recovery is shared.
  */
 interface BundleInstaller {
-    /**
-     * Extracts the verified [payload] zip next to the bundle and checks it. Returns the staged
-     * `.app` ready to be moved into place, or null if it must not be installed. Never throws.
-     */
-    fun prepare(payload: Path, bundle: MacBundle): Path?
+    /** Extracts the checksum-verified [payload] zip next to the bundle and checks it. Never throws. */
+    fun prepare(payload: Path, bundle: MacBundle): BundlePrepareResult
 
     /** Moves [staged] to [MacBundle.root], which the caller has already moved aside. Throws on
      * failure; the caller rolls back. */
@@ -41,24 +54,40 @@ class BundleMode(
 
 data class CommandResult(val exitCode: Int, val stderr: String)
 
-fun interface CommandRunner {
-    /** Runs [command] to completion. Throws [IOException] if it cannot be started or times out. */
-    fun run(command: List<String>): CommandResult
+interface CommandRunner {
+    /** Runs [command] to completion. Throws [IOException] if it cannot be started or exceeds
+     * [timeout] (the process is then killed). */
+    fun run(command: List<String>, timeout: Duration = DEFAULT_TIMEOUT): CommandResult
+
+    companion object {
+        val DEFAULT_TIMEOUT: Duration = Duration.ofMinutes(10)
+    }
 }
 
-class ProcessCommandRunner(private val timeoutMinutes: Long = 10) : CommandRunner {
-    override fun run(command: List<String>): CommandResult {
-        val process = ProcessBuilder(command)
-            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-            .start()
-        // stderr is small for every tool used here (ditto, codesign, open); stdout is discarded,
-        // so reading stderr to EOF cannot deadlock.
-        val stderr = process.errorStream.readAllBytes().toString(Charsets.UTF_8)
-        if (!process.waitFor(timeoutMinutes, TimeUnit.MINUTES)) {
+class ProcessCommandRunner : CommandRunner {
+    override fun run(command: List<String>, timeout: Duration): CommandResult {
+        val process = ProcessBuilder(command).start()
+        process.outputStream.close()
+        val stderr = ByteArrayOutputStream()
+        // Both pipes are drained on their own threads, so a chatty child can never block on a full
+        // pipe and waitFor's timeout always gets the chance to fire.
+        val drains = listOf(
+            thread(isDaemon = true, name = "cmd-stdout") {
+                runCatching { process.inputStream.use { it.transferTo(OutputStream.nullOutputStream()) } }
+            },
+            thread(isDaemon = true, name = "cmd-stderr") {
+                runCatching { process.errorStream.use { input -> synchronized(stderr) { input.transferTo(stderr) } } }
+            },
+        )
+        if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
             process.destroyForcibly()
-            throw IOException("${command.first()} timed out")
+            process.waitFor(5, TimeUnit.SECONDS)
+            throw IOException("${command.first()} timed out after ${timeout.seconds}s")
         }
-        return CommandResult(process.exitValue(), stderr)
+        // A grandchild that inherited the pipes can keep them open; never wait on it for long.
+        drains.forEach { it.join(2_000) }
+        val text = if (drains[1].isAlive) "" else synchronized(stderr) { stderr.toString(Charsets.UTF_8) }
+        return CommandResult(process.exitValue(), text)
     }
 }
 
@@ -69,69 +98,77 @@ class ProcessCommandRunner(private val timeoutMinutes: Long = 10) : CommandRunne
  *   (runtime `legal/`, frameworks), executable modes and extended attributes, and the code
  *   signature covers all of them — the Java unzip would break the bundle.
  * - **Verification**: exactly one `*.app` with `Contents/Info.plist` at the top of the zip;
- *   `codesign --verify --deep --strict` must pass; and when the *current* bundle is signed with a
- *   Developer ID (`TeamIdentifier=` in `codesign -dv`), the new one must carry the same team. An
- *   ad-hoc or unsigned current bundle (the pilot) only gets the verify. The SHA-256 from the
- *   manifest has already been checked by [Updater] before this runs.
+ *   `codesign --verify --deep --strict` must pass; when the *current* bundle is signed with a
+ *   Developer ID (`TeamIdentifier=` in `codesign -dv`) the new one must carry the same team (an
+ *   ad-hoc or unsigned current bundle — the pilot — only gets the verify); and the new bundle's
+ *   updater must pass `--self-test`, so a bundle whose updater cannot even start is never
+ *   installed (nothing could recover from it). The SHA-256 from the manifest has already been
+ *   checked by [Updater] before this runs.
  * - **Relaunch** uses `/usr/bin/open -n`, so the *new* bundle's updater finishes the start-up.
  */
 class DittoBundleInstaller(
     private val log: UpdaterLog,
     private val runner: CommandRunner = ProcessCommandRunner(),
+    private val selfTestTimeout: Duration = Duration.ofSeconds(60),
 ) : BundleInstaller {
 
-    override fun prepare(payload: Path, bundle: MacBundle): Path? = try {
+    override fun prepare(payload: Path, bundle: MacBundle): BundlePrepareResult = try {
         prepareOrThrow(payload, bundle)
-    } catch (e: IOException) {
+    } catch (e: Exception) {
+        // IOException, UncheckedIOException from Files.list/walk, anything else: all local.
         log.error("Could not prepare the new bundle", e)
-        null
+        BundlePrepareResult.Failed(e.describe())
+    }.also { result ->
+        if (result is BundlePrepareResult.Rejected) log.error("New bundle rejected: ${result.reason}")
     }
 
-    private fun prepareOrThrow(payload: Path, bundle: MacBundle): Path? {
+    private fun prepareOrThrow(payload: Path, bundle: MacBundle): BundlePrepareResult {
         cleanup(bundle)
         Files.createDirectories(bundle.staging)
 
         val ditto = runner.run(listOf(DITTO, "-x", "-k", payload.toString(), bundle.staging.toString()))
         if (ditto.exitCode != 0) {
-            log.error("ditto could not extract the bundle (exit ${ditto.exitCode}): ${ditto.stderr.trim()}")
-            return null
+            // The bytes matched the published checksum, so a zip ditto cannot read is the release's.
+            return BundlePrepareResult.Rejected("ditto could not extract it (exit ${ditto.exitCode}): ${ditto.stderr.trim()}")
         }
 
         val apps = Files.list(bundle.staging).use { entries ->
             entries.filter { Files.isDirectory(it) && it.fileName.toString().endsWith(".app") }.toList()
         }
-        if (apps.size != 1) {
-            log.error("The bundle zip must contain exactly one .app; found ${apps.size}")
-            return null
-        }
+        if (apps.size != 1) return BundlePrepareResult.Rejected("the zip must contain exactly one .app; found ${apps.size}")
         val staged = apps.single()
         if (!Files.isRegularFile(staged.resolve("Contents").resolve("Info.plist"))) {
-            log.error("The bundle zip's ${staged.fileName} has no Contents/Info.plist")
-            return null
+            return BundlePrepareResult.Rejected("${staged.fileName} has no Contents/Info.plist")
         }
 
         val verify = runner.run(listOf(CODESIGN, "--verify", "--deep", "--strict", staged.toString()))
         if (verify.exitCode != 0) {
-            log.error("codesign rejected the new bundle (exit ${verify.exitCode}): ${verify.stderr.trim()}")
-            return null
+            return BundlePrepareResult.Rejected("codesign rejected it (exit ${verify.exitCode}): ${verify.stderr.trim()}")
         }
 
         val currentTeam = when (val t = teamOf(bundle.root)) {
-            is Team.Failed -> {
-                log.error("Could not read the current bundle's signature: ${t.reason}")
-                return null
-            }
+            // Cannot read our own signature: a local problem, and failing closed is the only safe answer.
+            is Team.Failed -> return BundlePrepareResult.Failed("could not read the current bundle's signature: ${t.reason}")
             is Team.Known -> t.id
             Team.None -> null
         }
         if (currentTeam != null) {
             val newTeam = (teamOf(staged) as? Team.Known)?.id
             if (newTeam != currentTeam) {
-                log.error("The new bundle's TeamIdentifier ($newTeam) differs from the installed one ($currentTeam)")
-                return null
+                return BundlePrepareResult.Rejected("its TeamIdentifier ($newTeam) differs from the installed one ($currentTeam)")
             }
         }
-        return staged
+
+        val updater = staged.resolve("Contents").resolve("MacOS").resolve(bundle.executableName)
+        val selfTest = try {
+            runner.run(listOf(updater.toString(), Bootstrap.SELF_TEST_ARG), selfTestTimeout)
+        } catch (e: IOException) {
+            return BundlePrepareResult.Rejected("its updater self-test did not complete: ${e.describe()}")
+        }
+        if (selfTest.exitCode != 0) {
+            return BundlePrepareResult.Rejected("its updater self-test failed (exit ${selfTest.exitCode})")
+        }
+        return BundlePrepareResult.Staged(staged)
     }
 
     override fun install(staged: Path, bundle: MacBundle) {
@@ -150,10 +187,10 @@ class DittoBundleInstaller(
     override fun relaunch(bundle: MacBundle, args: List<String>): Boolean {
         val command = listOf(OPEN, "-n", bundle.root.toString()) + (if (args.isEmpty()) emptyList() else listOf("--args") + args)
         return try {
-            val result = runner.run(command)
+            val result = runner.run(command, Duration.ofMinutes(1))
             if (result.exitCode != 0) log.error("open -n ${bundle.root} failed (exit ${result.exitCode}): ${result.stderr.trim()}")
             result.exitCode == 0
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             log.error("open -n ${bundle.root} failed", e)
             false
         }
@@ -169,7 +206,7 @@ class DittoBundleInstaller(
         val result = runner.run(listOf(CODESIGN, "-dv", app.toString()))
         if (result.exitCode != 0) {
             // Unsigned is a legitimate state of the current bundle (nothing to pin); anything else
-            // is a failure to read, and failing closed is the only safe answer.
+            // is a failure to read.
             return if (result.stderr.contains("not signed at all")) Team.None
             else Team.Failed("codesign -dv exit ${result.exitCode}: ${result.stderr.trim()}")
         }
