@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
-# Build a Windows release of Recita, publish it to the web backend in share_web, and check that the
-# live version endpoint serves it. Spec: docs/SPEC-release-pipeline.md.
+# Publish a Recita release (Windows x64 and/or macOS arm64) to the web backend in share_web and check
+# that the live version endpoint serves it. Spec: docs/SPEC-release-pipeline.md.
 #
-#   tools/release/release.sh 1.0.1                       # production build (malenia)
+#   tools/release/release.sh 1.0.3 --from-github          # both platforms, from the CI draft release
+#   tools/release/release.sh 1.0.1                        # local Windows build (production server)
 #   tools/release/release.sh 1.0.1 --server http://192.168.122.183:10001   # test-container build
 #
+# Platforms (a release is a set of per-platform artifacts in one version directory):
+#   windows-x86_64   app, runtime, ffmpeg components + install-recita-windows-x64.zip
+#   macosx-arm64     app, bundle (target @bundle) components + install-recita-macosx-arm64.dmg
+#   --from-github    default: BOTH platforms, all of them must be present and valid.
+#   local build      builds only the host platform (Windows); only windows-x86_64 is checked/uploaded.
+#   --no-build       default: windows-x86_64 only (what Gradle publishWindowsRelease passes);
+#                    pick others explicitly with --platforms.
+#
 # Options:
+#   --from-github      gh release download v<version> (a draft is fine) into
+#                      packaging/build/release/<version>/ (wiped first), then behave like --no-build.
+#                      Refuses anything but the production server and a production-baked build.
+#   --platforms LIST   comma separated subset, e.g. windows-x86_64,macosx-arm64
 #   --server URL       serverBaseUrl baked into the app and the updater (no /api)
 #                      default: https://malenia.feld.cvut.cz/koubic
 #   --verify-api URL   API base used for the post-publish check. Default: the internal
@@ -13,30 +26,64 @@
 #                      reachable from the build machine. Both reach the same backend.
 #   --host ALIAS       ssh alias of the server (default: share_web)
 #   --no-build         publish what is already in packaging/build/release/<version>/
-#   --dry-run          build and check locally, upload nothing
+#   --dry-run          run every local check (and the download), upload nothing
 #   --check-only       only the server checks (not yet published, newer than live); no build
+#   --verify-live      only the live-endpoint check of an existing build dir (no ssh, no upload)
 #
-# Usually run through Gradle, which builds first and then calls this with --no-build:
+# Usually run through Gradle for Windows, which builds first and then calls this with --no-build:
 #   ./gradlew -PappVersion=1.0.1 -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic :packaging:publishWindowsRelease
 #
-# Publishing is atomic: files go to <releases>/.incoming-<v>/, are verified there, and only then
-# renamed to <releases>/<v>/. The backend ignores names that are not plain x.y.z, so clients never
-# see a half-uploaded release. A published version is never overwritten: bump the version instead.
-# To withdraw a release, delete its directory on the server.
+# Publishing is atomic: files of ALL selected platforms go to <releases>/.incoming-<v>/, are verified
+# there, and only then renamed to <releases>/<v>/. The backend ignores names that are not plain x.y.z,
+# so clients never see a half-uploaded release. A published version is never overwritten: bump the
+# version instead. If the live check of any platform fails, the release is withdrawn again.
 set -euo pipefail
 
-SERVER="https://malenia.feld.cvut.cz/koubic"
+PROD_SERVER="https://malenia.feld.cvut.cz/koubic"
+SERVER="$PROD_SERVER"
 VERIFY_API="http://192.168.122.183:10001/api"
 HOST="share_web"
 RELEASES_DIR="/srv/task-protocoller/releases"
-PLATFORM="windows-x86_64"
-BUNDLE="install-recita-windows-x64.zip"
+ALL_PLATFORMS=(windows-x86_64 macosx-arm64)
+PLATFORMS=()
 BUILD=1
+FROM_GITHUB=0
 DRY_RUN=0
 CHECK_ONLY=0
+VERIFY_LIVE=0
 
 die() { echo "release: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
+
+PY=python3
+command -v python3 >/dev/null 2>&1 || PY=python
+command -v "$PY" >/dev/null 2>&1 || die "python 3 is required"
+
+# Exactly what a release consists of, per platform. Only these are uploaded, so a stale file left in
+# the build directory (say an install-*.tar.gz from another host) can never become downloadable.
+# Names are what :packaging produces (releaseWindowsX64 / releaseMacosArm64), every one with a
+# .sha256 sidecar.
+platform_artifacts() {
+  case "$1" in
+    windows-x86_64) echo "app-$1.zip runtime-$1.zip ffmpeg-$1.zip install-recita-windows-x64.zip manifest-$1.json" ;;
+    macosx-arm64) echo "app-$1.zip Recita-$1.app.zip install-recita-$1.dmg manifest-$1.json" ;;
+    *) die "unknown platform $1" ;;
+  esac
+}
+# The installer clinics are handed (not a component; checked on the live server by size).
+platform_installer() {
+  case "$1" in
+    windows-x86_64) echo "install-recita-windows-x64.zip" ;;
+    macosx-arm64) echo "install-recita-$1.dmg" ;;
+  esac
+}
+# The zip that carries the baked updater.properties and the seed installed.json.
+platform_bundle_zip() {
+  case "$1" in
+    windows-x86_64) echo "install-recita-windows-x64.zip" ;;
+    macosx-arm64) echo "Recita-$1.app.zip" ;;
+  esac
+}
 
 version=""
 while [[ $# -gt 0 ]]; do
@@ -44,32 +91,190 @@ while [[ $# -gt 0 ]]; do
     --server) SERVER="${2:?--server needs a URL}"; shift 2 ;;
     --verify-api) VERIFY_API="${2:?--verify-api needs a URL}"; shift 2 ;;
     --host) HOST="${2:?--host needs an ssh alias}"; shift 2 ;;
+    --platforms) IFS=',' read -r -a PLATFORMS <<<"${2:?--platforms needs a list}"; shift 2 ;;
+    --from-github) FROM_GITHUB=1; shift ;;
     --no-build) BUILD=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --check-only) CHECK_ONLY=1; shift ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    --verify-live) VERIFY_LIVE=1; shift ;;
+    -h|--help) sed -n '2,/^# version instead/p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [[ -z "$version" ]] || die "only one version allowed"; version="$1"; shift ;;
   esac
 done
-[[ -n "$version" ]] || die "usage: release.sh <x.y.z> [--server URL] [--no-build] [--dry-run]"
+[[ -n "$version" ]] || die "usage: release.sh <x.y.z> [--from-github] [--platforms LIST] [--server URL] [--no-build] [--dry-run]"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must be plain x.y.z (AppVersion.parse rejects anything else)"
 SERVER="${SERVER%/}"
 VERIFY_API="${VERIFY_API%/}"
 [[ "$SERVER" =~ ^https?:// ]] || die "--server must start with http:// or https://"
 
+[[ $VERIFY_LIVE -eq 0 ]] || BUILD=0
+if [[ $FROM_GITHUB -eq 1 ]]; then
+  BUILD=0
+  [[ ${#PLATFORMS[@]} -gt 0 ]] || PLATFORMS=("${ALL_PLATFORMS[@]}")
+  # A CI build is baked for whatever server CI was given; only the production one may reach clients
+  # through this path. A test build goes through the local path (and Gradle's allowTestPublish).
+  [[ "$SERVER" == "$PROD_SERVER" ]] || die "--from-github publishes to production only; refusing --server $SERVER"
+fi
+[[ ${#PLATFORMS[@]} -gt 0 ]] || PLATFORMS=(windows-x86_64)
+for p in "${PLATFORMS[@]}"; do
+  case " ${ALL_PLATFORMS[*]} " in *" $p "*) ;; *) die "unknown platform '$p' (known: ${ALL_PLATFORMS[*]})" ;; esac
+done
+if [[ $BUILD -eq 1 && "${PLATFORMS[*]}" != "windows-x86_64" ]]; then
+  die "a local build only produces windows-x86_64; use --from-github (or --no-build) for ${PLATFORMS[*]}"
+fi
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/packaging/build/release/$version"
 ssh_cmd=(ssh -o BatchMode=yes -o ServerAliveInterval=10 "$HOST")
 tmp_body="$(mktemp)"; trap 'rm -f "$tmp_body"' EXIT
-# Exactly what a release consists of. Only these are uploaded, so a stale file left in the build
-# directory (say an install-*.tar.gz from another host) can never become downloadable.
-ARTIFACTS=("app-$PLATFORM.zip" "runtime-$PLATFORM.zip" "ffmpeg-$PLATFORM.zip" "$BUNDLE" "manifest-$PLATFORM.json")
 
 # Numeric x.y.z comparison: prints -1, 0 or 1.
-vcmp() { python -c 'import sys; a,b=(tuple(map(int,v.split("."))) for v in sys.argv[1:3]); print((a>b)-(a<b))' "$1" "$2"; }
+vcmp() { "$PY" -c 'import sys; a,b=(tuple(map(int,v.split("."))) for v in sys.argv[1:3]); print((a>b)-(a<b))' "$1" "$2"; }
 
-step "release $version for $PLATFORM, server $SERVER"
+# sha256 sidecars are in sha256sum format; macOS has only shasum.
+sha_check() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum -c --quiet "$@"; else shasum -a 256 -c --quiet "$@"; fi
+}
+
+# The live endpoint check for one platform: release number, every component (checksum, size, and
+# the declared `version` when the manifest has one), and the installer. Exit 1 on any problem.
+live_check() {
+  local platform="$1"
+  "$PY" - "$VERIFY_API" "$platform" "$version" "$out" "$(platform_installer "$platform")" <<'EOF'
+import json, os, sys, urllib.error, urllib.parse, urllib.request
+api, platform, version, out, installer = sys.argv[1:6]
+endpoint = f"{api}/version/latest"
+
+def size(url):
+    """Content-Length by HEAD; a server without HEAD (the mock server) is asked with GET instead."""
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=30)
+    except urllib.error.HTTPError as e:
+        if e.code not in (405, 501): raise
+        r = urllib.request.urlopen(url, timeout=30)
+    with r:
+        return int(r.headers["Content-Length"])
+
+with urllib.request.urlopen(f"{endpoint}?platform={platform}", timeout=30) as r:
+    body = json.load(r)
+manifest = json.load(open(f"{out}/manifest-{platform}.json"))
+ok = body.get("release") == version
+print(f"[{platform}] release {body.get('release')}")
+served = {c["id"]: c for c in body.get("components", [])}
+for comp in manifest["components"]:
+    cid, artifact = comp["id"], comp["artifact"]
+    c = served.get(cid)
+    local = open(f"{out}/{artifact}.sha256").read().split()[0].lower()
+    if c is None:
+        print(f"  {cid}: MISSING from the response"); ok = False; continue
+    url = urllib.parse.urljoin(endpoint, c["url"])  # the updater resolves it the same way
+    length = size(url)
+    good = c["checksum"] == local and length == os.path.getsize(f"{out}/{artifact}")
+    # A manifest `version` is the component's identity (the updater compares it, not the checksum):
+    # a server that drops or alters it would make clients re-download or never update.
+    if "version" in comp and c.get("version") != comp["version"]:
+        print(f"  {cid}: served version {c.get('version')!r} != manifest {comp['version']!r}")
+        good = False
+    ok &= good
+    print(f"  {cid}: {'ok' if good else 'MISMATCH'}  {url}  {length} bytes")
+# The installer is not a component, but it is what clinics are handed: check it too.
+url = urllib.parse.urljoin(endpoint, f"download/{version}/{installer}")
+good = size(url) == os.path.getsize(f"{out}/{installer}")
+ok &= good
+print(f"  {installer}: {'ok' if good else 'MISMATCH'}  {url}")
+sys.exit(0 if ok else 1)
+EOF
+}
+
+# Local checks of one platform's files in $out. Dies (details on stderr) on any problem.
+check_platform() {
+  local platform="$1" f
+  local artifacts; read -r -a artifacts <<<"$(platform_artifacts "$platform")"
+  for f in "${artifacts[@]}"; do
+    [[ -f "$out/$f" && -f "$out/$f.sha256" ]] || die "[$platform] missing $f or its .sha256"
+  done
+  (cd "$out" && for f in "${artifacts[@]}"; do sha_check "$f.sha256" || exit 1; done) \
+    || die "[$platform] local checksums do not match"
+  # The server URL is baked in at build time, so a test build must never be published by mistake;
+  # the manifest, the seed ledger and the app version must also agree with the release version.
+  "$PY" -I - "$out" "$SERVER" "$version" "$platform" "$(platform_bundle_zip "$platform")" "${artifacts[@]}" <<'EOF' \
+    || die "[$platform] build does not match --server/version (rebuild, or fix the CI release)"
+import hashlib, io, json, sys, zipfile
+out, server, version, platform, bundle, *artifacts = sys.argv[1:]
+problems = []
+key = lambda v: tuple(int(p) for p in v.split("."))
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+# Manifest: valid, for this release and platform, every component artifact present with a matching sidecar.
+manifest = json.load(open(f"{out}/manifest-{platform}.json"))
+if manifest.get("version") != 1: problems.append(f"manifest version is {manifest.get('version')}")
+if manifest.get("release") != version: problems.append(f"manifest release is {manifest.get('release')}")
+if manifest.get("platform") != platform: problems.append(f"manifest platform is {manifest.get('platform')}")
+components = manifest.get("components") or []
+if not components: problems.append("manifest has no components")
+for c in components:
+    art = c.get("artifact")
+    if art not in artifacts:
+        problems.append(f"manifest component {c.get('id')} names {art}, not one of this platform's artifacts"); continue
+    side = open(f"{out}/{art}.sha256").read().split()[0].lower()
+    if sha256(f"{out}/{art}") != side: problems.append(f"{art} does not match its .sha256")
+ids = {c.get("id") for c in components}
+want = {"windows-x86_64": {"app", "runtime", "ffmpeg"}, "macosx-arm64": {"app", "bundle"}}[platform]
+if ids != want: problems.append(f"manifest components are {sorted(ids)}, expected {sorted(want)}")
+
+with zipfile.ZipFile(f"{out}/{bundle}") as z:
+    if platform == "windows-x86_64":
+        props_name, seed_name = "updater.properties", "installed.json"
+    else:
+        props_name = "Recita.app/Contents/Resources/updater.properties"
+        seed_name = "Recita.app/Contents/Resources/seed/installed.json"
+    props = z.read(props_name).decode()
+    seed = json.loads(z.read(seed_name))
+endpoint = next((l.split("=", 1)[1].strip() for l in props.splitlines() if l.startswith("endpoint=")), None)
+with zipfile.ZipFile(f"{out}/app-{platform}.zip") as z:
+    with zipfile.ZipFile(io.BytesIO(z.read("app.jar"))) as jar:
+        baked = json.loads(jar.read("org/example/app/server.json"))["serverBaseUrl"]
+    app_version = json.loads(z.read("version.json"))["appVersion"]
+if endpoint != f"{server}/api/version/latest": problems.append(f"updater endpoint is {endpoint}")
+if baked != server: problems.append(f"app.jar serverBaseUrl is {baked}")
+# app_version may lag the release on a runtime- or natives-only release (releaseVersion bumped
+# alone), but it can never be ahead of it: that means the release version was not bumped.
+if key(app_version) > key(version):
+    problems.append(f"app version {app_version} is newer than release {version} (releaseVersion not bumped?)")
+if seed.get("release") != version: problems.append(f"seed installed.json release is {seed.get('release')}")
+seeded = seed.get("components") or {}
+# A component `version` in the manifest must equal the one the bundle's seed ledger claims, or the
+# updater rejects the bundle and blacklists the release.
+for c in components:
+    if "version" in c:
+        got = (seeded.get(c["id"]) or {}).get("version")
+        if got != c["version"]:
+            problems.append(f"seed installed.json {c['id']} version is {got}, manifest says {c['version']}")
+if platform == "macosx-arm64":
+    app_zip = next((c.get("artifact") for c in components if c.get("id") == "app"), None)
+    if app_zip in artifacts and (seeded.get("app") or {}).get("checksum") != sha256(f"{out}/{app_zip}"):
+        problems.append("seed installed.json app checksum is not the sha256 of the app zip")
+for p in problems: print("  " + p, file=sys.stderr)
+print(f"[{platform}] updater endpoint {endpoint}\n  app serverBaseUrl {baked}\n  app version {app_version}")
+sys.exit(1 if problems else 0)
+EOF
+}
+
+step "release $version for ${PLATFORMS[*]}, server $SERVER"
+
+if [[ $VERIFY_LIVE -eq 1 ]]; then
+  [[ -d "$out" ]] || die "no build output at $out"
+  step "checking the live endpoint ($VERIFY_API)"
+  for p in "${PLATFORMS[@]}"; do live_check "$p" || die "[$p] the live endpoint does not serve $version correctly"; done
+  exit 0
+fi
 
 if [[ $DRY_RUN -eq 0 ]]; then
   step "checking the server before building"
@@ -77,26 +282,34 @@ if [[ $DRY_RUN -eq 0 ]]; then
   if "${ssh_cmd[@]}" "test -e '$RELEASES_DIR/$version'"; then
     die "$version is already published on $HOST; releases are immutable, bump the version"
   fi
-  # Only a 404 means "nothing published yet". Any other failure must stop the run: otherwise a
-  # server hiccup would silently skip the "newer than live" guard.
-  code=$(curl -s -m 20 -o "$tmp_body" -w '%{http_code}' "$VERIFY_API/version/latest?platform=$PLATFORM") || code=000
-  case "$code" in
-    200) live=$(python -c 'import sys,json; print(json.load(open(sys.argv[1]))["release"])' "$tmp_body") \
-           || die "live endpoint answered 200 with an unreadable body" ;;
-    404) live="" ;;
-    *) die "cannot read the live release from $VERIFY_API (HTTP $code); refusing to guess" ;;
-  esac
-  if [[ -n "$live" && "$(vcmp "$version" "$live")" != "1" ]]; then
-    die "$version is not newer than the live release $live; clients would ignore it"
-  fi
-  echo "live release: ${live:-none}"
+  for p in "${PLATFORMS[@]}"; do
+    # Only a 404 means "nothing published yet". Any other failure must stop the run: otherwise a
+    # server hiccup would silently skip the "newer than live" guard.
+    code=$(curl -s -m 20 -o "$tmp_body" -w '%{http_code}' "$VERIFY_API/version/latest?platform=$p") || code=000
+    case "$code" in
+      200) live=$("$PY" -c 'import sys,json; print(json.load(open(sys.argv[1]))["release"])' "$tmp_body") \
+             || die "live endpoint answered 200 with an unreadable body" ;;
+      404) live="" ;;
+      *) die "cannot read the live release from $VERIFY_API (HTTP $code); refusing to guess" ;;
+    esac
+    if [[ -n "$live" && "$(vcmp "$version" "$live")" != "1" ]]; then
+      die "$version is not newer than the live release $live; clients would ignore it"
+    fi
+    echo "[$p] live release: ${live:-none}"
+  done
 fi
 if [[ $CHECK_ONLY -eq 1 ]]; then
   [[ $DRY_RUN -eq 0 ]] || die "--check-only and --dry-run together check nothing"
   step "$version can be published"; exit 0
 fi
 
-if [[ $BUILD -eq 1 ]]; then
+if [[ $FROM_GITHUB -eq 1 ]]; then
+  command -v gh >/dev/null 2>&1 || die "--from-github needs the gh CLI"
+  step "downloading release v$version from GitHub into $out"
+  # Always a fresh directory: a stale file from an earlier download must never be checked or uploaded.
+  rm -rf "$out"; mkdir -p "$out"
+  gh release download "v$version" -D "$out" || die "gh release download v$version failed"
+elif [[ $BUILD -eq 1 ]]; then
   step "building (gradle :packaging:releaseWindowsX64)"
   (cd "$root" && ./gradlew --console=plain -PappVersion="$version" -PserverBaseUrl="$SERVER" :packaging:releaseWindowsX64)
 fi
@@ -104,42 +317,13 @@ fi
 step "checking the build in $out"
 [[ -d "$out" ]] || die "no build output at $out"
 upload=()
-for f in "${ARTIFACTS[@]}"; do
-  [[ -f "$out/$f" && -f "$out/$f.sha256" ]] || die "missing $f or its .sha256"
-  upload+=("$out/$f" "$out/$f.sha256")
+for p in "${PLATFORMS[@]}"; do
+  check_platform "$p"
+  for f in $(platform_artifacts "$p"); do upload+=("$out/$f" "$out/$f.sha256"); done
 done
-(cd "$out" && for f in "${ARTIFACTS[@]}"; do sha256sum -c --quiet "$f.sha256" || exit 1; done) \
-  || die "local checksums do not match"
-
-# The server URL is baked in at build time, so a test build must never be published by mistake:
-# check both places it ends up against --server.
-python - "$out" "$SERVER" "$version" "$BUNDLE" "$PLATFORM" <<'EOF' || die "build does not match --server/version (rebuild without --no-build?)"
-import io, json, sys, zipfile
-out, server, version, bundle, platform = sys.argv[1:6]
-with zipfile.ZipFile(f"{out}/{bundle}") as z:
-    props = z.read("updater.properties").decode()
-    endpoint = next(l.split("=", 1)[1].strip() for l in props.splitlines() if l.startswith("endpoint="))
-    installed = json.loads(z.read("installed.json"))
-with zipfile.ZipFile(f"{out}/app-{platform}.zip") as z:
-    with zipfile.ZipFile(io.BytesIO(z.read("app.jar"))) as jar:
-        baked = json.loads(jar.read("org/example/app/server.json"))["serverBaseUrl"]
-    app_version = json.loads(z.read("version.json"))["appVersion"]
-problems = []
-if endpoint != f"{server}/api/version/latest": problems.append(f"updater endpoint is {endpoint}")
-if baked != server: problems.append(f"app.jar serverBaseUrl is {baked}")
-# app_version may lag the release on a runtime- or natives-only release (releaseVersion bumped
-# alone), but it can never be ahead of it: that means the release version was not bumped.
-key = lambda v: tuple(int(p) for p in v.split("."))
-if key(app_version) > key(version):
-    problems.append(f"app version {app_version} is newer than release {version} (releaseVersion not bumped?)")
-if installed.get("release") != version: problems.append(f"installed.json release is {installed.get('release')}")
-for p in problems: print("  " + p, file=sys.stderr)
-print(f"updater endpoint {endpoint}\napp serverBaseUrl {baked}\napp version {app_version}")
-sys.exit(1 if problems else 0)
-EOF
 
 if [[ $DRY_RUN -eq 1 ]]; then
-  step "dry run: nothing uploaded"; ls -l "$out"; exit 0
+  step "dry run: nothing uploaded; would upload ${#upload[@]} files"; ls -l "$out"; exit 0
 fi
 
 incoming="$RELEASES_DIR/.incoming-$version"
@@ -161,38 +345,11 @@ withdraw() {
 }
 
 step "checking the live endpoint ($VERIFY_API)"
-python - "$VERIFY_API" "$PLATFORM" "$version" "$out" "$BUNDLE" <<'EOF' || withdraw
-import json, os, sys, urllib.parse, urllib.request
-api, platform, version, out, bundle = sys.argv[1:6]
-endpoint = f"{api}/version/latest"
-with urllib.request.urlopen(f"{endpoint}?platform={platform}", timeout=30) as r:
-    body = json.load(r)
-manifest = json.load(open(f"{out}/manifest-{platform}.json"))
-expected = {c["id"]: c["artifact"] for c in manifest["components"]}
-ok = body.get("release") == version
-print(f"release {body.get('release')}")
-served = {c["id"]: c for c in body.get("components", [])}
-for cid, artifact in expected.items():
-    c = served.get(cid)
-    local = open(f"{out}/{artifact}.sha256").read().split()[0].lower()
-    if c is None:
-        print(f"  {cid}: MISSING from the response"); ok = False; continue
-    url = urllib.parse.urljoin(endpoint, c["url"])  # the updater resolves it the same way
-    req = urllib.request.Request(url, method="HEAD")
-    with urllib.request.urlopen(req, timeout=30) as r:
-        length = int(r.headers["Content-Length"])
-    good = c["checksum"] == local and length == os.path.getsize(f"{out}/{artifact}")
-    ok &= good
-    print(f"  {cid}: {'ok' if good else 'MISMATCH'}  {url}  {length} bytes")
-# The install bundle is not a component, but it is what clinics are handed: check it too.
-url = urllib.parse.urljoin(endpoint, f"download/{version}/{bundle}")
-with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=30) as r:
-    good = int(r.headers["Content-Length"]) == os.path.getsize(f"{out}/{bundle}")
-ok &= good
-print(f"  {bundle}: {'ok' if good else 'MISMATCH'}  {url}")
-sys.exit(0 if ok else 1)
-EOF
+live_ok=1
+# A live check that cannot even run (network error, HTTP error) counts as failed, never as skipped.
+for p in "${PLATFORMS[@]}"; do live_check "$p" || live_ok=0; done
+[[ $live_ok -eq 1 ]] || withdraw
 
 step "published $version"
 echo "Clients reach it through $SERVER. From a network that reaches it, check:"
-echo "  curl '$SERVER/api/version/latest?platform=$PLATFORM'"
+for p in "${PLATFORMS[@]}"; do echo "  curl '$SERVER/api/version/latest?platform=$p'"; done
