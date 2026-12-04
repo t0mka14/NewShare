@@ -91,6 +91,98 @@ Notes worth knowing before changing any of this:
   and `logs/` under `<user.dir>/data` on first run, and §9 pt 5 forbids the updater from touching
   it. Shipping the directory is the one way to accidentally ship state with a release.
 
+## 1c. macOS arm64: Recita.app (implemented, CI only so far)
+
+Design: spec §9 / decision 68 and [`updater.md`](updater.md) "macOS bundle mode". Built by the
+`macos` job of `.github/workflows/release.yml` (runner `macos-15`, Apple Silicon), or on any arm64
+Mac with Xcode command-line tools:
+
+```bash
+./gradlew -PappVersion=1.0.3 -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic :packaging:releaseMacosArm64
+```
+
+Output in `packaging/build/release/<version>/` (each with a `.sha256` sidecar):
+
+| Artifact | What it is |
+|---|---|
+| `app-macosx-arm64.zip` | `app.jar` + `version.json`, component `app` (checksum identity), as on Windows |
+| `Recita-macosx-arm64.app.zip` | The signed `Recita.app` (ditto zip, `Recita.app/` at the top), component `bundle`, target `@bundle`, **version identity** |
+| `install-recita-macosx-arm64.dmg` | First install: `Recita.app` + an `Applications` link |
+| `manifest-macosx-arm64.json` | Components `app` and `bundle` (the latter with `"version": "<bundleVersion>"`). No runtime/ffmpeg components: both live inside the bundle |
+
+Bundle layout (asserted by `stageMacApp`, matching `MacBundle`/`MacExecLauncher`):
+
+```
+Recita.app/Contents/
+  Info.plist           packaging/macos/Info.plist: cz.cvut.recita, CFBundleExecutable recita,
+                       LSMinimumSystemVersion 12.0, mic/camera usage strings,
+                       CFBundleShortVersionString = CFBundleVersion = the release it was built in,
+                       RecitaBundleVersion = bundleVersion
+  MacOS/recita         the native updater
+  runtime/             jlinkRuntime
+  native/ffmpeg/macosx-arm64/ffmpeg + dylibs
+  Resources/sami.icns, updater.properties, seed/{app/app.jar, app/version.json, installed.json}
+```
+
+The task chain: `computeBundleVersion` → `stageMacApp` → `checkMacBundleVersion` → `signMacApp` →
+`selfTestMacApp` → `notarizeMacApp` (opt-in) → `packageMacBundleZip` + `packageMacDmg` →
+`releaseChecksums` → `releaseMacosArm64`. Things worth knowing:
+
+- **`bundleVersion`** (`build/generated/mac/bundle-version.txt`) is a 16-hex-digit SHA-256 prefix
+  over what can change the bundle's bytes: the jlink runtime's `release` file (JDK build and the
+  final module list), the GraalVM toolchain version, the GraalVM/Kotlin/kotlinx-serialization/ffmpeg
+  versions from `libs.versions.toml`, the updater endpoint, the signing identity and notarization
+  switch, and the files in `updater/src/main`,
+  `shared/src/main`, `updater/build.gradle.kts`, `packaging/macos/` and `app/icons/sami.icns`. It
+  does **not** depend on `appVersion`/`releaseVersion`, so an app-only release leaves the bundle
+  alone: clients don't re-download about 100 MB, and an unsigned build doesn't ask again for
+  microphone/camera permission. Expect a bundle update when Temurin 25 gets a patch release (the
+  JDK build is an input on purpose: it carries security fixes). `bundle-version-inputs.txt` next
+  to it lists every hashed line, so two builds can be diffed. If something the hash can't see
+  changes (the jlink flags), bump `bundleVersionSalt` in `packaging/build.gradle.kts`.
+- **`checkMacBundleVersion`** fails the build unless `Info.plist`, the seed `installed.json` and
+  the manifest all carry the same `bundleVersion`. The updater rejects a bundle whose seed
+  disagrees with the manifest and blacklists that release, so this mismatch must never ship.
+- **Seed `installed.json`**: `release`, an `app` entry (checksum of `app-macosx-arm64.zip`) and
+  `{"target":"@bundle","version":"<bundleVersion>"}`. No `installedAt`: the seeder stamps it.
+- **Signing** is inside-out: every Mach-O under `Contents/runtime` and `Contents/native` (detected
+  by magic bytes, deepest first), then `runtime/bin/java`, then `MacOS/recita`, then the bundle,
+  and finally `codesign --verify --deep --strict`. The default identity `-` is ad-hoc. It still
+  signs the whole bundle, because the updater accepts a new bundle only if that verification
+  passes. With `-PmacSignIdentity=…`, every signature gets `--options runtime --timestamp`, and
+  the executables (`java` and the other JDK executables, `ffmpeg`, `recita`) and the bundle get
+  `packaging/macos/recita.entitlements`.
+- **`selfTestMacApp`** runs `Contents/MacOS/recita --self-test`, the check the installed updater
+  runs on every new bundle. `packageMacBundleZip` then repeats the client's steps on its own zip
+  (`ditto -x -k`, `codesign --verify --deep --strict`, self-test of the extracted copy).
+- **Notarization** (`-PmacNotarize=true`, needs a real identity) submits a zip of the app with
+  `xcrun notarytool submit --wait` and staples the app *before* the bundle zip and DMG are built,
+  so both carry the ticket. Then it notarizes and staples the DMG. Credentials come from the
+  environment (`NOTARY_KEY_PATH`, `NOTARY_KEY_ID`, `NOTARY_ISSUER`) and are never logged.
+  A rejection prints `notarytool log`.
+
+### CI signing secrets (repository → Settings → Secrets and variables → Actions)
+
+Without them the `macos` job builds the ad-hoc-signed pilot ("Open Anyway" on first launch).
+Signing is enabled only when all three signing secrets exist, and notarization only when all
+three notary secrets exist.
+
+| Secret | Content | How to create it |
+|---|---|---|
+| `MACOS_CERT_P12` | base64 of a `.p12` holding the **Developer ID Application** certificate and its private key | Apple Developer account → Certificates → "+" → Developer ID Application (from a CSR made in Keychain Access). Install it, export certificate + key from Keychain Access as `.p12` with a password, then `base64 -i cert.p12 \| pbcopy` |
+| `MACOS_CERT_PASSWORD` | the `.p12` export password | chosen at export |
+| `MACOS_SIGN_IDENTITY` | the identity name, for example `Developer ID Application: Czech Technical University (TEAMID)` | `security find-identity -v -p codesigning` on the Mac that holds it |
+| `NOTARY_KEY_P8` | the content of the App Store Connect API key file `AuthKey_<id>.p8` (the whole PEM text) | App Store Connect → Users and Access → Integrations → App Store Connect API → generate a key with the "Developer" role. The file downloads once only |
+| `NOTARY_KEY_ID` | that key's Key ID | shown next to the key |
+| `NOTARY_ISSUER` | the Issuer ID (a UUID) | shown at the top of the keys page |
+
+The job imports the certificate into a temporary keychain under `$RUNNER_TEMP` and deletes it
+(and the key file) in an `if: always()` step. The signing identity and the notarization switch
+are `bundleVersion` inputs, so the first signed build moves installed pilot clients to the signed
+bundle automatically. Their updater accepts it (an ad-hoc bundle has no TeamIdentifier to
+compare), and users get one more permission prompt. After that the TeamIdentifier is pinned: a
+bundle signed by a different team is rejected.
+
 ## 2. Building the app
 
 - **Uber-jar:** the Compose plugin already provides it — `./gradlew :app:packageUberJarForCurrentOS`
@@ -141,7 +233,8 @@ Two options, in order of pragmatism:
   installer is — build an MSI/installer around the §1 layout and sign it with
   `signtool sign /fd SHA256 ...` using an EV or Azure Trusted Signing certificate.
   Unsigned installers trip SmartScreen on clinic machines.
-- **macOS:** `codesign --deep --options runtime` everything executable (updater, `runtime/bin/*`)
+- **macOS: implemented, see §1c.** The notes below predate it.
+  `codesign --deep --options runtime` everything executable (updater, `runtime/bin/*`)
   with a Developer ID Application certificate; **the app records audio, so the bundle's
   `Info.plist` needs `NSMicrophoneUsageDescription`** and, with hardened runtime, the
   `com.apple.security.device.audio-input` entitlement — without these macOS silently

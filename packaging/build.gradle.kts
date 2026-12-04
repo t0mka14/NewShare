@@ -10,6 +10,10 @@
  *  - `app-<platform>.zip` — the §9 update package. What the updater downloads and `Replacer` unzips.
  *  - `install-recita-linux-x64.tar.gz` — the whole install layout, for a first-time install on a
  *    machine with no JDK.
+ *
+ * `releaseWindowsX64` builds the same set for Windows. `releaseMacosArm64` builds a different one
+ * (see the macOS section): `app-macosx-arm64.zip`, the `@bundle` component
+ * `Recita-macosx-arm64.app.zip`, `install-recita-macosx-arm64.dmg` and `manifest-macosx-arm64.json`.
  */
 
 plugins {
@@ -34,14 +38,25 @@ val updaterBinary by configurations.creating { isCanBeConsumed = false; isCanBeR
 
 val hostIsWindows: Boolean = System.getProperty("os.name").lowercase().contains("win")
 val hostIsLinux: Boolean = System.getProperty("os.name").lowercase().contains("linux")
+val hostIsMac: Boolean = System.getProperty("os.name").lowercase().let { it.contains("mac") || it.contains("darwin") }
+/** The only Mac release target is Apple Silicon: an Intel Mac would package x86_64 binaries. */
+val hostIsArm64: Boolean = System.getProperty("os.arch").lowercase().let { it == "aarch64" || it == "arm64" }
 
 /** The platform token the updater asks the server for, and the directory name FfmpegBinaryLocator
  * looks under at runtime. Bytedeco's classifier vocabulary (same as `updater/.../HostPlatform.kt`)
  * — not Compose's `linux-x64` target id. */
-val platformToken: String = if (hostIsWindows) "windows-x86_64" else "linux-x86_64"
+val platformToken: String = when {
+    hostIsWindows -> "windows-x86_64"
+    hostIsMac -> "macosx-arm64"
+    else -> "linux-x86_64"
+}
 
-/** The install bundle's platform suffix: `install-<this>.tar.gz` / `.zip`. */
-val installBundleToken: String = if (hostIsWindows) "windows-x64" else "linux-x64"
+/** The install bundle's platform suffix: `install-<this>.tar.gz` / `.zip` / `install-recita-<this>.dmg`. */
+val installBundleToken: String = when {
+    hostIsWindows -> "windows-x64"
+    hostIsMac -> "macosx-arm64"
+    else -> "linux-x64"
+}
 
 val ffmpegFileName: String = if (hostIsWindows) "ffmpeg.exe" else "ffmpeg"
 
@@ -153,19 +168,23 @@ val jlinkRuntime = tasks.register<JlinkRuntimeTask>("jlinkRuntime") {
 // The install layout
 // --------------------------------------------------------------------------------------
 
+/** The updater's version-check endpoint. -PupdateEndpoint wins; otherwise derived from the same
+ * serverBaseUrl the app is built with. Also an input of the macOS bundleVersion, because the bundle
+ * carries it in Contents/Resources/updater.properties. */
+val updateEndpoint: Provider<String> = providers.gradleProperty("updateEndpoint").orElse(
+    providers.gradleProperty("serverBaseUrl").map { base ->
+        val url = base.trim().trimEnd('/')
+        require(url.startsWith("http://") || url.startsWith("https://")) {
+            "serverBaseUrl must start with http:// or https://, got \"$url\""
+        }
+        "$url/api/version/latest"
+    }.orElse("http://192.168.122.183:10001/api/version/latest")
+)
+
 val generateUpdaterProperties = tasks.register("generateUpdaterProperties") {
     group = "recita packaging"
     description = "Writes <install_dir>/updater.properties from the root updateEndpoint property."
-    // -PupdateEndpoint wins; otherwise derived from the same serverBaseUrl the app is built with.
-    val endpoint = providers.gradleProperty("updateEndpoint").orElse(
-        providers.gradleProperty("serverBaseUrl").map { base ->
-            val url = base.trim().trimEnd('/')
-            require(url.startsWith("http://") || url.startsWith("https://")) {
-                "serverBaseUrl must start with http:// or https://, got \"$url\""
-            }
-            "$url/api/version/latest"
-        }.orElse("http://192.168.122.183:10001/api/version/latest")
-    )
+    val endpoint = updateEndpoint
     val out = layout.buildDirectory.file("generated/updater.properties")
     inputs.property("endpoint", endpoint)
     outputs.file(out)
@@ -472,14 +491,606 @@ $components
     }
 }
 
+// ======================================================================================
+// macOS arm64: Recita.app (spec §9 / decision 68, docs/dev/updater.md "macOS bundle mode")
+//
+//   Recita.app/Contents/
+//     Info.plist                          packaging/macos/Info.plist, filled in
+//     MacOS/recita                        the native updater = the bundle's main executable
+//     runtime/                            jlinkRuntime (bin/java is what MacExecLauncher execv's)
+//     native/ffmpeg/macosx-arm64/         ffmpeg + dylibs (-Dshare.ffmpeg.path=<this>/..)
+//     Resources/sami.icns, updater.properties,
+//               seed/{app/app.jar, app/version.json, installed.json}
+//
+// stageMacApp -> checkMacBundleVersion -> signMacApp -> selfTestMacApp -> notarizeMacApp (opt-in)
+//   -> packageMacBundleZip + packageMacDmg -> releaseChecksums -> releaseMacosArm64
+//
+// The bundle zip and the DMG are built from the signed (and, when enabled, stapled) app, so they
+// always carry the final signature. Every output name carries the platform token so the CI release
+// job, which merges the Windows and macOS artifacts, never sees two files with the same name.
+// ======================================================================================
+
+/** Always macosx-arm64, whatever host this script is configured on (the tasks only run on a Mac). */
+val macToken = "macosx-arm64"
+val macBundleZipName = "Recita-$macToken.app.zip"
+val macDmgName = "install-recita-$macToken.dmg"
+val macDir: Provider<Directory> = layout.buildDirectory.dir("mac")
+val macAppDir: Provider<Directory> = macDir.map { it.dir("Recita.app") }
+val macEntitlements: File = file("macos/recita.entitlements")
+val macInfoPlistTemplate: File = file("macos/Info.plist")
+
+/** `-PmacSignIdentity="Developer ID Application: … (TEAMID)"`; the default `-` signs ad-hoc. */
+val macSignIdentity: String = providers.gradleProperty("macSignIdentity")
+    .map { it.trim() }.filter { it.isNotEmpty() }.getOrElse("-")
+val macAdHoc: Boolean = macSignIdentity == "-"
+/** `-PmacNotarize=true`: notarize and staple the app and the DMG (needs a real identity and the
+ * NOTARY_KEY_PATH / NOTARY_KEY_ID / NOTARY_ISSUER environment). */
+val macNotarize: Boolean = providers.gradleProperty("macNotarize").map { it.toBoolean() }.getOrElse(false)
+
+/** Bump to force a bundle update when something the hash below cannot see changed (for example
+ * the jlink flags in [JlinkRuntimeTask]). */
+val bundleVersionSalt = "1"
+
+/** The component `version` token the updater accepts (`ComponentDescriptor.VERSION_PATTERN`). */
+val bundleVersionPattern = Regex("""^[A-Za-z0-9._-]{1,64}$""")
+
+fun sha256Hex(file: File): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(1 shl 16)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+/** `project.exec` is gone in Gradle 9; this is the documented replacement for build scripts. */
+interface InjectedExecOps { @get:Inject val execOps: ExecOperations }
+val macExec: ExecOperations = objects.newInstance<InjectedExecOps>().execOps
+
+class MacRunResult(val exitCode: Int, val stdout: String, val stderr: String)
+
+/**
+ * Runs a macOS tool. [label] is what errors name, never the command line: notarytool's arguments
+ * carry the API key id and issuer, which must not reach the log.
+ */
+fun macRun(command: List<String>, label: String = command.take(2).joinToString(" "), failOnError: Boolean = true): MacRunResult {
+    val out = java.io.ByteArrayOutputStream()
+    val err = java.io.ByteArrayOutputStream()
+    val result = macExec.exec {
+        commandLine(command)
+        standardOutput = out
+        errorOutput = err
+        isIgnoreExitValue = true
+    }
+    val run = MacRunResult(result.exitValue, out.toString(Charsets.UTF_8), err.toString(Charsets.UTF_8))
+    if (failOnError && run.exitCode != 0) {
+        throw GradleException("$label failed (exit ${run.exitCode}):\n${run.stdout}${run.stderr}")
+    }
+    return run
+}
+
+/** Deletes a tree without following symlinks (the DMG staging folder links to /Applications,
+ * and Kotlin's File.deleteRecursively would walk into it). */
+fun rmTree(dir: File) {
+    if (dir.exists() || java.nio.file.Files.isSymbolicLink(dir.toPath())) macRun(listOf("rm", "-rf", dir.absolutePath))
+}
+
+val MH_EXECUTE = 2
+
+/**
+ * The Mach-O `filetype` of [file] (MH_EXECUTE = 2, MH_DYLIB = 6, MH_BUNDLE = 8, ...), or null when it
+ * is not a Mach-O. Thin 64/32-bit little-endian images and fat (universal) images; for a fat image
+ * the first slice decides. Java class files share the fat magic 0xcafebabe, but their next word
+ * (the class-file version) is >= 45, while a fat header's is the (small) architecture count.
+ */
+fun machOFileType(file: File): Int? = java.io.RandomAccessFile(file, "r").use { raf ->
+    if (raf.length() < 32) return@use null
+    fun thinAt(offset: Long): Int? {
+        if (offset < 0 || offset + 16 > raf.length()) return null
+        val header = ByteArray(16)
+        raf.seek(offset)
+        raf.readFully(header)
+        val le = java.nio.ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val magic = le.getInt(0)
+        return if (magic == 0xfeedfacf.toInt() || magic == 0xfeedface.toInt()) le.getInt(12) else null
+    }
+    val head = ByteArray(32)
+    raf.readFully(head)
+    val be = java.nio.ByteBuffer.wrap(head)  // big-endian
+    when (be.getInt(0)) {
+        0xcafebabe.toInt() -> be.getInt(4).takeIf { it in 1..29 }?.let { thinAt(be.getInt(16).toLong() and 0xffffffffL) }
+        0xcafebabf.toInt() -> be.getInt(4).takeIf { it in 1..29 }?.let { thinAt(be.getLong(16)) }
+        else -> thinAt(0)
+    }
+}
+
+/**
+ * Notarizes [file] (a zip of the app, or the DMG) with an App Store Connect API key, waits for
+ * the verdict and staples the ticket to [stapleTarget] (the app for a zip: a zip cannot be
+ * stapled). The credentials come from the environment and appear in no log line.
+ */
+fun notarize(file: File, stapleTarget: File = file) {
+    fun env(name: String): String = System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: throw GradleException("-PmacNotarize=true needs $name in the environment")
+    val keyPath = env("NOTARY_KEY_PATH")
+    val keyId = env("NOTARY_KEY_ID")
+    val issuer = env("NOTARY_ISSUER")
+    if (!File(keyPath).isFile) throw GradleException("NOTARY_KEY_PATH does not name a file")
+    val credentials = listOf("--key", keyPath, "--key-id", keyId, "--issuer", issuer)
+    logger.lifecycle("Notarizing {} (this waits for Apple)", file.name)
+    val submit = macRun(
+        listOf("xcrun", "notarytool", "submit", file.absolutePath) + credentials +
+            listOf("--wait", "--timeout", "45m", "--output-format", "json"),
+        label = "xcrun notarytool submit ${file.name}", failOnError = false,
+    )
+    val verdict = runCatching { groovy.json.JsonSlurper().parseText(submit.stdout) as Map<*, *> }.getOrNull()
+    val id = verdict?.get("id")?.toString()
+    val status = verdict?.get("status")?.toString()
+    logger.lifecycle("notarytool: submission {} status {}", id, status)
+    if (status != "Accepted") {
+        if (id != null) {
+            val log = macRun(listOf("xcrun", "notarytool", "log", id) + credentials,
+                label = "xcrun notarytool log", failOnError = false)
+            logger.error(log.stdout)
+        }
+        throw GradleException("Notarization of ${file.name} was not accepted (status $status, exit ${submit.exitCode}): ${submit.stderr}")
+    }
+    macRun(listOf("xcrun", "stapler", "staple", stapleTarget.absolutePath))
+    macRun(listOf("xcrun", "stapler", "validate", stapleTarget.absolutePath))
+}
+
+/**
+ * The bundle's version identity: a short hex hash over everything that can change the bytes of
+ * Recita.app, and over nothing that cannot. In particular it does **not** depend on appVersion or
+ * releaseVersion: the app itself updates through the `app` component, and a bundle update re-asks
+ * for microphone/camera permission on an unsigned build, so the bundle must only "change" when it
+ * really does.
+ *
+ * Inputs: the JDK build and the final module list (both read from the jlink runtime's `release`
+ * file, which jlink writes as `JAVA_RUNTIME_VERSION=…` / `MODULES=…`), the GraalVM, Kotlin,
+ * kotlinx-serialization and ffmpeg versions, the updater endpoint, the signing identity and
+ * notarization switch, and the content of
+ * `updater/src/main`, `shared/src/main`, `updater/build.gradle.kts`, `packaging/macos` and
+ * `app/icons/sami.icns`. Test sources are left out on purpose: they never reach the bundle.
+ *
+ * It is computed once, here, into a file; the Info.plist, the seed installed.json and the manifest
+ * all read that one file, and [checkMacBundleVersion] asserts they agree.
+ */
+abstract class BundleVersionTask : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Input abstract val properties: MapProperty<String, String>
+
+    @get:Internal abstract val rootDirectory: DirectoryProperty
+
+    @get:OutputFile abstract val versionFile: RegularFileProperty
+
+    /** The hashed lines, kept for diagnosing an unexpected bundle update (diff two builds). */
+    @get:OutputFile abstract val inputsReport: RegularFileProperty
+
+    @TaskAction
+    fun compute() {
+        fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+        fun sha(bytes: ByteArray) = hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+        val root = rootDirectory.get().asFile
+        val lines = mutableListOf<String>()
+        properties.get().toSortedMap().forEach { (key, value) -> lines += "$key=$value" }
+        sources.files.filter { it.isFile }
+            .map { it.relativeTo(root).invariantSeparatorsPath to it }
+            .sortedBy { it.first }
+            .forEach { (path, file) -> lines += "file $path ${sha(file.readBytes())}" }
+        val text = lines.joinToString("\n", postfix = "\n")
+        val version = sha(text.toByteArray(Charsets.UTF_8)).take(16)
+        check(Regex("""^[A-Za-z0-9._-]{1,64}$""").matches(version))
+        versionFile.get().asFile.writeText("$version\n")
+        inputsReport.get().asFile.writeText(text)
+        logger.lifecycle("bundleVersion = {} ({} inputs)", version, lines.size)
+    }
+}
+
+val computeBundleVersion = tasks.register<BundleVersionTask>("computeBundleVersion") {
+    group = "recita packaging"
+    description = "Computes the macOS bundle's version identity (a hash of what the bundle contains)."
+    rootDirectory.set(rootProject.layout.projectDirectory)
+    sources.from(
+        rootProject.fileTree("updater/src/main"),
+        rootProject.fileTree("shared/src/main"),
+        rootProject.file("updater/build.gradle.kts"),
+        fileTree("macos") { exclude("**/.DS_Store") },
+        rootProject.file("app/icons/sami.icns"),
+        // JAVA_RUNTIME_VERSION + MODULES: the JDK build and the final (jdeps + explicit) module list.
+        jlinkRuntime.flatMap { it.runtimeDir.file("release") },
+    )
+    properties.put("salt", bundleVersionSalt)
+    properties.put("platform", macToken)
+    properties.put("jdk.feature", "25")
+    properties.put("jlink.extraModules", jlinkRuntime.flatMap { it.extraModules }.map { it.sorted().joinToString(",") })
+    properties.put("graalvm.jdk", libs.versions.graalvm.jdk.get())
+    properties.put("graalvm.runtime", javaToolchains.launcherFor {
+        languageVersion.set(JavaLanguageVersion.of(libs.versions.graalvm.jdk.get().toInt()))
+        vendor.set(JvmVendorSpec.GRAAL_VM)
+    }.map { it.metadata.javaRuntimeVersion })
+    properties.put("graalvm.sdk", libs.versions.graalvm.sdk.get())
+    properties.put("graalvm.buildtools", libs.versions.graalvm.buildtools.get())
+    properties.put("kotlin", versionCatalogs.named("libs").findVersion("kotlin").get().requiredVersion)
+    properties.put("kotlinx.serialization", libs.versions.kotlinx.serialization.get())
+    properties.put("ffmpeg", libs.versions.ffmpeg.get())
+    properties.put("endpoint", updateEndpoint)
+    // Moving from the ad-hoc pilot to Developer ID (or to another identity, or to notarized builds)
+    // must reach installed bundles, so the signing setup is part of the identity.
+    properties.put("signing", macSignIdentity)
+    properties.put("notarized", macNotarize.toString())
+    versionFile.set(layout.buildDirectory.file("generated/mac/bundle-version.txt"))
+    inputsReport.set(layout.buildDirectory.file("generated/mac/bundle-version-inputs.txt"))
+}
+
+val bundleVersionFile: Provider<RegularFile> = computeBundleVersion.flatMap { it.versionFile }
+
+fun readBundleVersion(): String {
+    val version = bundleVersionFile.get().asFile.readText().trim()
+    check(bundleVersionPattern.matches(version)) { "bundleVersion '$version' does not match $bundleVersionPattern" }
+    return version
+}
+
+/**
+ * The bundle's seed ledger, `Contents/Resources/seed/installed.json` (read by `BundleSeeder`):
+ * the release, the seeded `app` (checksum identity, the same zip the manifest names) and the
+ * running bundle (`@bundle`, version identity). `installedAt` is left out: the seeder stamps it.
+ */
+val generateMacSeedLedger = tasks.register("generateMacSeedLedger") {
+    group = "recita packaging"
+    description = "Writes the macOS bundle's seed installed.json."
+    val out = layout.buildDirectory.file("generated/mac-seed/installed.json")
+    val appZip = packageAppZip.flatMap { it.archiveFile }
+    inputs.property("release", releaseVersion)
+    inputs.file(appZip)
+    inputs.file(bundleVersionFile)
+    outputs.file(out)
+    doLast {
+        out.get().asFile.writeText(
+            """{
+  "version": 1,
+  "release": "$releaseVersion",
+  "components": {
+    "app": {"target":"app","checksum":"${sha256Hex(appZip.get().asFile)}"},
+    "bundle": {"target":"@bundle","version":"${readBundleVersion()}"}
+  },
+  "failedReleases": []
+}
+"""
+        )
+    }
+}
+
+/**
+ * The macOS release manifest: `app` (checksum identity, as on Windows) and `bundle` (the running
+ * `.app`, target `@bundle`, version identity). No runtime/ffmpeg components: on macOS both live
+ * inside the bundle. The server passes `version` through to the updater.
+ */
+val generateMacReleaseManifest = tasks.register("generateMacReleaseManifest") {
+    group = "recita packaging"
+    description = "Writes manifest-$macToken.json (components app + bundle)."
+    val out = releaseDir.map { it.file("manifest-$macToken.json") }
+    val appArtifact = packageAppZip.flatMap { it.archiveFileName }
+    inputs.property("release", releaseVersion)
+    inputs.property("app", appArtifact)
+    inputs.property("bundle", macBundleZipName)
+    inputs.file(bundleVersionFile)
+    outputs.file(out)
+    doLast {
+        out.get().asFile.writeText(
+            """{
+  "version": 1,
+  "release": "$releaseVersion",
+  "platform": "$macToken",
+  "components": [
+    {"id":"app","target":"app","artifact":"${appArtifact.get()}"},
+    {"id":"bundle","target":"@bundle","artifact":"$macBundleZipName","version":"${readBundleVersion()}"}
+  ]
+}
+"""
+        )
+    }
+}
+
+val stageMacApp = tasks.register<Sync>("stageMacApp") {
+    group = "recita packaging"
+    description = "Assembles Recita.app (unsigned) under build/mac/Recita.app."
+    into(macAppDir)
+    dependsOn(computeBundleVersion)
+    inputs.property("release", releaseVersion)
+    inputs.file(bundleVersionFile)
+
+    from(macInfoPlistTemplate) {
+        into("Contents")
+        filter { line ->
+            line.replace("@RELEASE_VERSION@", releaseVersion).replace("@BUNDLE_VERSION@", readBundleVersion())
+        }
+    }
+    from(updaterBinary) { into("Contents/MacOS"); filePermissions { unix("0755") } }  // -> recita
+    from(jlinkRuntime.flatMap { it.runtimeDir }) {
+        into("Contents/runtime")
+        eachFile { permissions { unix(if (file.canExecute()) "0755" else "0644") } }
+    }
+    from(videoNatives) {
+        into("Contents/native/ffmpeg")
+        include("$macToken/**")
+        eachFile { permissions { unix(if (file.canExecute()) "0755" else "0644") } }
+    }
+    from(rootProject.file("app/icons/sami.icns")) { into("Contents/Resources") }
+    from(generateUpdaterProperties) { into("Contents/Resources") }
+    from(appJar) { into("Contents/Resources/seed/app"); rename { "app.jar" } }
+    from(appVersionJson) { into("Contents/Resources/seed/app") }
+    from(generateMacSeedLedger) { into("Contents/Resources/seed") }
+
+    doFirst {
+        // A previous build's signing leaves files that Sync must be able to overwrite.
+        destinationDir.walkTopDown().filter { it.isFile && !it.canWrite() }.forEach { it.setWritable(true) }
+    }
+    doLast {
+        // The paths MacBundle / MacExecLauncher / BundleSeeder resolve.
+        listOf(
+            "Contents/MacOS/recita", "Contents/runtime/bin/java",
+            "Contents/native/ffmpeg/$macToken/ffmpeg",
+        ).forEach { path ->
+            val file = destinationDir.resolve(path)
+            check(file.isFile) { "$file is missing from the staged app" }
+            check(file.canExecute()) { "$file is missing its executable bit" }
+        }
+        listOf(
+            "Contents/Info.plist", "Contents/Resources/sami.icns", "Contents/Resources/updater.properties",
+            "Contents/Resources/seed/app/app.jar", "Contents/Resources/seed/app/version.json",
+            "Contents/Resources/seed/installed.json",
+        ).forEach { path -> check(destinationDir.resolve(path).isFile) { "$path is missing from the staged app" } }
+    }
+}
+
+/**
+ * The updater rejects a bundle whose seed `@bundle` version differs from the release's
+ * descriptor `version`, and blacklists that release. Catch the mismatch here instead.
+ */
+val checkMacBundleVersion = tasks.register("checkMacBundleVersion") {
+    group = "recita packaging"
+    description = "Fails unless Info.plist, the seed installed.json and the manifest carry the same bundleVersion."
+    dependsOn(stageMacApp, generateMacReleaseManifest)
+    doLast {
+        val expected = readBundleVersion()
+        val slurper = groovy.json.JsonSlurper()
+        val app = macAppDir.get().asFile
+
+        val manifest = slurper.parse(releaseDir.get().file("manifest-$macToken.json").asFile) as Map<*, *>
+        val manifestBundles = (manifest["components"] as List<*>).map { it as Map<*, *> }.filter { it["target"] == "@bundle" }
+        check(manifestBundles.size == 1) { "the manifest must have exactly one @bundle component, got $manifestBundles" }
+        check(manifestBundles.single()["version"] == expected) {
+            "manifest bundle version ${manifestBundles.single()["version"]} != bundleVersion $expected"
+        }
+
+        val seed = slurper.parse(app.resolve("Contents/Resources/seed/installed.json")) as Map<*, *>
+        val seedComponents = (seed["components"] as Map<*, *>).values.map { it as Map<*, *> }
+        val seedBundles = seedComponents.filter { it["target"] == "@bundle" }
+        check(seedBundles.size == 1) { "the seed installed.json must have exactly one @bundle entry, got $seedBundles" }
+        check(seedBundles.single()["version"] == expected) {
+            "seed installed.json bundle version ${seedBundles.single()["version"]} != manifest bundleVersion $expected " +
+                "(the updater would reject this bundle and blacklist the release)"
+        }
+        check(seed["release"] == manifest["release"]) { "seed release ${seed["release"]} != manifest release ${manifest["release"]}" }
+        val appZip = packageAppZip.get().archiveFile.get().asFile
+        check(seedComponents.single { it["target"] == "app" }["checksum"] == sha256Hex(appZip)) {
+            "the seed app checksum is not the sha256 of ${appZip.name}"
+        }
+
+        val plist = app.resolve("Contents/Info.plist").readText()
+        check(Regex("""<key>RecitaBundleVersion</key>\s*<string>${Regex.escape(expected)}</string>""").containsMatchIn(plist)) {
+            "Info.plist RecitaBundleVersion is not $expected"
+        }
+        check("@RELEASE_VERSION@" !in plist && "@BUNDLE_VERSION@" !in plist) { "Info.plist has unreplaced tokens" }
+        if (hostIsMac) {
+            macRun(listOf("plutil", "-lint", app.resolve("Contents/Info.plist").absolutePath, macEntitlements.absolutePath))
+        }
+        logger.lifecycle("bundleVersion {} agrees across Info.plist, seed installed.json and the manifest", expected)
+    }
+}
+
+/** One `codesign` call. Executables get the entitlements; libraries never need them. */
+fun codesign(target: File, entitled: Boolean) {
+    val command = mutableListOf("codesign", "--force", "--sign", macSignIdentity)
+    if (!macAdHoc) {
+        command += listOf("--options", "runtime", "--timestamp")
+        if (entitled) command += listOf("--entitlements", macEntitlements.absolutePath)
+    }
+    command += target.absolutePath
+    macRun(command, label = "codesign ${target.name}")
+}
+
+/**
+ * Signs Recita.app inside-out: every Mach-O under `Contents/runtime` and `Contents/native` (found by
+ * their magic bytes, deepest first), then `runtime/bin/java`, then `MacOS/recita`, then the bundle.
+ *
+ * Ad-hoc (`-`, the default) still signs the **whole** bundle: the updater accepts a new bundle only
+ * if `codesign --verify --deep --strict` passes, and an unsigned or partly signed bundle fails it.
+ * With a real identity every signature gets the hardened runtime and a secure timestamp
+ * (notarization requires both), and the executables get packaging/macos/recita.entitlements.
+ */
+val signMacApp = tasks.register("signMacApp") {
+    group = "recita packaging"
+    description = "Code-signs Recita.app inside-out (-PmacSignIdentity, default ad-hoc)."
+    dependsOn(checkMacBundleVersion)
+    doFirst {
+        if (macNotarize && macAdHoc) {
+            throw GradleException("-PmacNotarize=true needs a Developer ID identity: pass -PmacSignIdentity=...")
+        }
+    }
+    doLast {
+        val app = macAppDir.get().asFile
+        val contents = app.resolve("Contents")
+        logger.lifecycle("Signing {} with {}", app.name, if (macAdHoc) "an ad-hoc signature" else "a Developer ID identity")
+        // Finder info, resource forks and quarantine attributes make `codesign --strict` fail.
+        macRun(listOf("xattr", "-cr", app.absolutePath))
+
+        val javaExe = contents.resolve("runtime/bin/java")
+        val main = contents.resolve("MacOS/recita")
+        val nested = listOf("runtime", "native")
+            .flatMap { dir -> contents.resolve(dir).walkTopDown().filter { it.isFile }.toList() }
+            .filter { !java.nio.file.Files.isSymbolicLink(it.toPath()) && it != javaExe }
+            .mapNotNull { file -> machOFileType(file)?.let { file to it } }
+            .sortedWith(compareByDescending<Pair<File, Int>> { it.first.toPath().nameCount }.thenBy { it.first.path })
+        check(nested.any { it.first.name == "ffmpeg" }) { "no Mach-O ffmpeg found under Contents/native" }
+        check(nested.any { it.first.name == "libjvm.dylib" }) { "no libjvm.dylib found under Contents/runtime" }
+        nested.forEach { (file, type) -> codesign(file, entitled = type == MH_EXECUTE) }
+        logger.lifecycle("Signed {} nested Mach-O files", nested.size)
+
+        check(machOFileType(javaExe) == MH_EXECUTE) { "$javaExe is not a Mach-O executable" }
+        codesign(javaExe, entitled = true)
+        check(machOFileType(main) == MH_EXECUTE) { "$main is not a Mach-O executable" }
+        codesign(main, entitled = true)
+        codesign(app, entitled = true)
+
+        val verify = macRun(listOf("codesign", "--verify", "--deep", "--strict", "--verbose=2", app.absolutePath))
+        logger.lifecycle((verify.stdout + verify.stderr).trim())
+        logger.lifecycle(macRun(listOf("codesign", "-dv", app.absolutePath)).stderr.trim())
+    }
+}
+
+/** The check the previous updater runs on every new bundle before installing it. */
+val selfTestMacApp = tasks.register("selfTestMacApp") {
+    group = "recita packaging"
+    description = "Runs Recita.app/Contents/MacOS/recita --self-test; fails on a non-zero exit."
+    dependsOn(signMacApp)
+    doLast {
+        val exe = macAppDir.get().asFile.resolve("Contents/MacOS/recita")
+        val run = macRun(listOf(exe.absolutePath, "--self-test"), failOnError = false)
+        if (run.exitCode != 0) {
+            throw GradleException("recita --self-test exited ${run.exitCode}:\n${run.stdout}${run.stderr}")
+        }
+        logger.lifecycle("recita --self-test passed")
+    }
+}
+
+/** Opt-in (`-PmacNotarize=true`): notarize the signed app and staple the ticket to it. */
+val notarizeMacApp = tasks.register("notarizeMacApp") {
+    group = "recita packaging"
+    description = "Notarizes and staples Recita.app (only with -PmacNotarize=true)."
+    dependsOn(selfTestMacApp)
+    onlyIf { macNotarize }
+    doLast {
+        val app = macAppDir.get().asFile
+        val zip = macDir.get().file("notarize/Recita.app.zip").asFile
+        zip.parentFile.mkdirs()
+        zip.delete()
+        macRun(listOf("ditto", "-c", "-k", "--keepParent", app.absolutePath, zip.absolutePath))
+        notarize(zip, stapleTarget = app)
+        zip.delete()
+    }
+}
+
+/**
+ * The `@bundle` component: `Recita-macosx-arm64.app.zip`, built with ditto from the signed (and
+ * stapled) app, `Recita.app/` at the top. Extended attributes, resource forks and ACLs are left
+ * out: a signed bundle needs none of them, and stray ones break `codesign --strict`.
+ *
+ * Then it does what `DittoBundleInstaller` will do on a client: extract with ditto, verify, and run
+ * the self-test on the extracted copy.
+ */
+val packageMacBundleZip = tasks.register("packageMacBundleZip") {
+    group = "recita packaging"
+    description = "Builds $macBundleZipName (the @bundle update component)."
+    dependsOn(selfTestMacApp, notarizeMacApp)
+    val out = releaseDir.map { it.file(macBundleZipName) }
+    outputs.file(out)
+    outputs.upToDateWhen { false }  // its input, the signed app, is not a tracked output
+    doLast {
+        val app = macAppDir.get().asFile
+        val zip = out.get().asFile
+        zip.parentFile.mkdirs()
+        zip.delete()
+        macRun(listOf("ditto", "-c", "-k", "--norsrc", "--noextattr", "--noacl", "--keepParent",
+            app.absolutePath, zip.absolutePath))
+
+        val names = java.util.zip.ZipFile(zip).use { z -> z.entries().asSequence().map { it.name }.toList() }
+        val tops = names.map { it.substringBefore('/') }.toSet()
+        check(tops == setOf("Recita.app") && names.any { it.startsWith("Recita.app/") }) {
+            "$macBundleZipName must have Recita.app/ as its only top-level entry, got $tops"
+        }
+        listOf("Contents/Info.plist", "Contents/MacOS/recita", "Contents/_CodeSignature/CodeResources",
+            "Contents/runtime/bin/java", "Contents/native/ffmpeg/$macToken/ffmpeg",
+            "Contents/Resources/updater.properties", "Contents/Resources/seed/installed.json",
+            "Contents/Resources/seed/app/app.jar", "Contents/Resources/seed/app/version.json",
+        ).forEach { check("Recita.app/$it" in names) { "$macBundleZipName is missing Recita.app/$it" } }
+
+        val probe = macDir.get().dir("zip-probe").asFile
+        rmTree(probe)
+        probe.mkdirs()
+        macRun(listOf("ditto", "-x", "-k", zip.absolutePath, probe.absolutePath))
+        val extracted = probe.resolve("Recita.app")
+        macRun(listOf("codesign", "--verify", "--deep", "--strict", "--verbose=2", extracted.absolutePath),
+            label = "codesign --verify of the extracted $macBundleZipName")
+        val selfTest = macRun(listOf(extracted.resolve("Contents/MacOS/recita").absolutePath, "--self-test"), failOnError = false)
+        check(selfTest.exitCode == 0) { "the extracted bundle's recita --self-test exited ${selfTest.exitCode}" }
+        rmTree(probe)
+        logger.lifecycle("{}: Recita.app/ at the top, signature and self-test pass after ditto -x", zip.name)
+    }
+}
+
+/**
+ * First install: `install-recita-macosx-arm64.dmg`, a compressed HFS+ image holding the signed (and
+ * stapled) Recita.app and an Applications symlink to drag it onto. Signed with a real identity, and
+ * notarized and stapled when enabled.
+ */
+val packageMacDmg = tasks.register("packageMacDmg") {
+    group = "recita packaging"
+    description = "Builds $macDmgName (first install)."
+    dependsOn(selfTestMacApp, notarizeMacApp)
+    mustRunAfter(packageMacBundleZip)
+    val out = releaseDir.map { it.file(macDmgName) }
+    outputs.file(out)
+    outputs.upToDateWhen { false }
+    doLast {
+        val app = macAppDir.get().asFile
+        val dmg = out.get().asFile
+        val root = macDir.get().dir("dmg-root").asFile
+        rmTree(root)
+        root.mkdirs()
+        macRun(listOf("ditto", app.absolutePath, root.resolve("Recita.app").absolutePath))
+        java.nio.file.Files.createSymbolicLink(root.resolve("Applications").toPath(), java.nio.file.Path.of("/Applications"))
+        dmg.parentFile.mkdirs()
+        dmg.delete()
+        // hdiutil intermittently fails with "Resource busy" on CI runners; a retry clears it.
+        val create = listOf("hdiutil", "create", "-volname", "Recita", "-fs", "HFS+", "-format", "UDZO",
+            "-srcfolder", root.absolutePath, "-ov", dmg.absolutePath)
+        var attempt = 1
+        while (true) {
+            val run = macRun(create, failOnError = false)
+            if (run.exitCode == 0) break
+            if (attempt == 3) throw GradleException("hdiutil create failed 3 times:\n${run.stdout}${run.stderr}")
+            logger.warn("hdiutil create failed (attempt {}), retrying: {}", attempt, run.stderr.trim())
+            Thread.sleep(5_000L * attempt)
+            attempt++
+        }
+        rmTree(root)
+        if (!macAdHoc) macRun(listOf("codesign", "--force", "--sign", macSignIdentity, "--timestamp", dmg.absolutePath))
+        if (macNotarize) notarize(dmg)
+        macRun(listOf("hdiutil", "verify", dmg.absolutePath))
+        logger.lifecycle("{}: {} bytes", dmg.name, dmg.length())
+    }
+}
+
 val releaseChecksums = tasks.register<Sha256SidecarTask>("releaseChecksums") {
     group = "recita packaging"
     description = "Writes .sha256 sidecars for the release artifacts."
-    artifacts.from(
-        packageAppZip, packageRuntimeZip, packageFfmpegZip,
-        if (hostIsWindows) packageInstallBundleZip else packageInstallBundle,
-        generateReleaseManifest,
-    )
+    if (hostIsMac) {
+        artifacts.from(packageAppZip, packageMacBundleZip, packageMacDmg, generateMacReleaseManifest)
+    } else {
+        artifacts.from(
+            packageAppZip, packageRuntimeZip, packageFfmpegZip,
+            if (hostIsWindows) packageInstallBundleZip else packageInstallBundle,
+            generateReleaseManifest,
+        )
+    }
 }
 
 /** Fails before jlink / native-image run for minutes when the host cannot build [platform]. */
@@ -493,6 +1104,17 @@ fun requireHost(taskName: String, platform: String, ok: Boolean) {
 }
 requireHost("releaseLinuxX64", "Linux", hostIsLinux)
 requireHost("releaseWindowsX64", "Windows", hostIsWindows)
+// Every Mac task, not only the aggregate: staging on another host would put that host's
+// binaries into a "macosx-arm64" bundle.
+listOf("releaseMacosArm64", "stageMacApp", "signMacApp", "packageMacBundleZip", "packageMacDmg").forEach {
+    requireHost(it, "macOS on Apple Silicon", hostIsMac && hostIsArm64)
+}
+
+tasks.register("releaseMacosArm64") {
+    group = "recita packaging"
+    description = "macOS arm64 host only: builds build/release/<version>/{app-$macToken.zip,$macBundleZipName,$macDmgName,manifest-$macToken.json} + sidecars."
+    dependsOn(releaseChecksums)
+}
 
 tasks.register("releaseLinuxX64") {
     group = "recita packaging"

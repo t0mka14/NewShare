@@ -171,7 +171,24 @@ ssh share_web 'mv /srv/task-protocoller/releases/1.0.2 /srv/task-protocoller/rel
 
 ## CI draft releases
 
-Tag builds (`vX.Y.Z`) are built by the CI workflow, which uploads every file to a draft release.
+Tag builds (`vX.Y.Z`) are built by the CI workflow (`.github/workflows/release.yml`): the `windows`
+job builds the Windows files above, and the `macos` job (Apple Silicon runner) builds the macOS
+files:
+
+| File | What it is |
+|---|---|
+| `app-macosx-arm64.zip` | component `app` (the same app, built with macOS skiko natives) |
+| `Recita-macosx-arm64.app.zip` | component `bundle` (target `@bundle`): the whole signed `Recita.app`. Compared by its `version` (`bundleVersion`), not its checksum, so clients only download it when the bundle really changed |
+| `install-recita-macosx-arm64.dmg` | first install on a Mac (drag Recita to Applications) |
+| `manifest-macosx-arm64.json` | the macOS manifest (`app` + `bundle`) |
+
+Each has a `.sha256` sidecar. No file name is shared between the platforms; the `release` job
+refuses to create the draft if one ever is. Without the signing secrets the Mac build is ad-hoc
+signed (pilot: users confirm "Open Anyway" once). See
+[`packaging-and-deployment.md`](packaging-and-deployment.md) §1c for the secrets. Publishing the
+macOS files to share_web is not wired into `release.sh` yet.
+
+The workflow uploads every file to a draft release.
 If that upload fails part-way, the draft is left partial. Delete it by hand
 (`gh release delete vX.Y.Z`) before re-running the workflow, which refuses to overwrite an
 existing release for the tag.

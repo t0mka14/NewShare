@@ -66,9 +66,10 @@ val repairGraalvmLaunchers = tasks.register("repairGraalvmLaunchers") {
     val home = graalLauncher.map { it.metadata.installationPath.asFile }
     // The toolchain is an external, mutable directory: no declared outputs, so never up-to-date.
     outputs.upToDateWhen { false }
-    // Linux-only: the zero-byte symlink problem is a tarball/symlink artefact. The Windows GraalVM
-    // ships real native-image.cmd / lib/svm/bin/native-image.exe files, nothing to repair.
-    onlyIf { hostIsLinux }
+    // Linux and macOS: the zero-byte symlink problem is a tarball/symlink artefact, and the macOS
+    // tarball (Contents/Home/bin/native-image) has it too. The Windows GraalVM ships real
+    // native-image.cmd / lib/svm/bin/native-image.exe files, nothing to repair.
+    onlyIf { !hostIsWindows }
     doLast {
         val jdkHome = home.get().toPath()
         listOf("native-image", "native-image-configure", "native-image-utils").forEach { name ->
