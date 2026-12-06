@@ -1,5 +1,6 @@
 package org.example.updater.fakes
 
+import org.example.updater.DownloadListener
 import org.example.updater.Downloader
 import java.nio.file.Files
 import java.nio.file.Path
@@ -10,6 +11,9 @@ import java.nio.file.Path
  * [payloads] maps a URL to its content; a URL with no entry falls back to [contentIfSuccessful],
  * which keeps the single-component tests readable. [requestedUrls] records every call so tests can
  * assert what was *not* downloaded, which is the whole point of per-component staleness.
+ *
+ * A successful download reports progress the way [org.example.updater.HttpDownloader] does with a
+ * known Content-Length: cumulative, in two calls — half the payload, then all of it.
  */
 class FakeDownloader(
     private val succeeds: Boolean = true,
@@ -21,10 +25,16 @@ class FakeDownloader(
 
     val lastUrl: String? get() = requestedUrls.lastOrNull()
 
-    override fun download(url: String, destination: Path): Boolean {
+    override fun download(url: String, destination: Path, listener: DownloadListener): Boolean {
         requestedUrls += url
         if (!succeeds || url in failingUrls) return false
-        Files.write(destination, payloads[url] ?: contentIfSuccessful)
-        return true
+        val bytes = payloads[url] ?: contentIfSuccessful
+        Files.write(destination, bytes)
+        val total = bytes.size.toLong()
+        // Like the real downloader: a throwing listener fails the download, it never propagates.
+        return runCatching {
+            listener.onBytes(total / 2, total)
+            listener.onBytes(total, total)
+        }.isSuccess
     }
 }

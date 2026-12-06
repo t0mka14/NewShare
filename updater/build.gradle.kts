@@ -9,7 +9,19 @@ plugins {
     alias(libs.plugins.graalvm.native)
 }
 
+/**
+ * The `:updater-ui` progress-window jar. Not a code dependency: the updater never loads it, it
+ * embeds the jar's bytes as a resource and runs it on the install's bundled JRE
+ * (ProcessProgressWindow). Non-transitive: the jar has no dependencies and must stay alone.
+ */
+val progressUi by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
 dependencies {
+    progressUi(project(path = ":updater-ui", configuration = "progressUiJar"))
     implementation(project(":shared"))
     // Deliberately dependency-light (§9): the updater is a candidate for native-image packaging
     // later, so it uses java.net.http.HttpClient instead of Ktor. kotlinx.serialization.json is
@@ -27,6 +39,15 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+tasks.processResources {
+    // -> org/example/updater/ui/progress-ui.jar, ProcessProgressWindow.RESOURCE. The native image
+    // includes it through META-INF/native-image/org.example/updater/reachability-metadata.json.
+    from(progressUi) {
+        into("org/example/updater/ui")
+        rename { "progress-ui.jar" }
+    }
 }
 
 tasks.jar {

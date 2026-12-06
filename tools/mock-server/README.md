@@ -98,6 +98,19 @@ regex matched inside `filename="…"`, so the `zip` part was filed under the ZIP
 never showed it (curl quotes the name), which is why only the app hit it. A `400` from the upload
 endpoint now lists the part names it did receive, in the response and in the request log.
 
+## Download fault injection (dev only)
+
+Two flags, both off by default, for exercising the updater's progress window and download
+timeouts against release artifacts (`GET /api/version/download/<version>/<artifact>`):
+
+```bash
+python3 server.py --download-kbps 500            # throttle artifact downloads to ~500 KiB/s
+python3 server.py --stall-after-bytes 1000000    # send 1 MB of an artifact, then hang without closing
+```
+
+The two combine (throttled, then stalls). The stall keeps the connection open and silent, which is
+what the updater's 30 s stall timeout must end. Never enable them on the deployed service.
+
 ## App side
 
 `KtorConfigApi` and `KtorUploadApi` default their `baseUrl` to `http://192.168.122.183:10001/api`,

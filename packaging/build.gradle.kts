@@ -150,7 +150,7 @@ val jlinkRuntime = tasks.register<JlinkRuntimeTask>("jlinkRuntime") {
         listOf(
             "java.base",
             "jdk.unsupported",  // skiko -> sun.misc.Unsafe
-            "java.desktop",     // AWT/Swing for the Compose window, javax.sound for audio
+            "java.desktop",     // AWT/Swing for the Compose window, javax.sound for audio; also the updater's progress window
             "java.logging",
             "java.naming",      // logback context selector
             "java.management",  // logback JMX configurator
@@ -654,7 +654,8 @@ fun notarize(file: File, stapleTarget: File = file) {
  * file, which jlink writes as `JAVA_RUNTIME_VERSION=…` / `MODULES=…`), the GraalVM, Kotlin,
  * kotlinx-serialization and ffmpeg versions, the updater endpoint, the signing identity and
  * notarization switch, and the content of
- * `updater/src/main`, `shared/src/main`, `updater/build.gradle.kts`, `packaging/macos` and
+ * `updater/src/main`, `shared/src/main`, `updater-ui/src/main`, `updater/build.gradle.kts`,
+ * `updater-ui/build.gradle.kts`, `packaging/macos` and
  * `app/icons/sami.icns`. Test sources are left out on purpose: they never reach the bundle.
  *
  * It is computed once, here, into a file; the Info.plist, the seed installed.json and the manifest
@@ -701,6 +702,9 @@ val computeBundleVersion = tasks.register<BundleVersionTask>("computeBundleVersi
         rootProject.fileTree("updater/src/main"),
         rootProject.fileTree("shared/src/main"),
         rootProject.file("updater/build.gradle.kts"),
+        // The progress window is embedded in the updater binary, so a UI change changes the bundle.
+        rootProject.fileTree("updater-ui/src/main"),
+        rootProject.file("updater-ui/build.gradle.kts"),
         fileTree("macos") { exclude("**/.DS_Store") },
         rootProject.file("app/icons/sami.icns"),
         // JAVA_RUNTIME_VERSION + MODULES: the JDK build and the final (jdeps + explicit) module list.

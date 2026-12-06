@@ -66,7 +66,8 @@ and all localized strings. There is no local task editing.
   no platform has a PTZ backend yet; controls never render. The implementation is DirectShow
   over COM and will be Windows-only (§13 decision 23).
 - Audacity integration for editing (the built-in editor replaces it).
-- Full-featured updater UI; the updater stays minimal (§9).
+- Full-featured updater UI; the updater stays minimal (§9). A progress window shown only while an
+  update actually downloads/installs is in scope (§13 decision 69).
 - Encryption of local data at rest (open question, §13).
 
 ---
@@ -856,7 +857,7 @@ minimal:
 Install layout: `<install_dir>/{recita[.exe], runtime/, app/, data/}` — built for the two
 target platforms, Windows and macOS (macOS distribution requires signing/notarization; a
 packaging concern outside this document's scope). Anything beyond this (delta updates,
-channels, UI) is out of scope.
+channels, any UI beyond the update progress window — decision 69) is out of scope.
 
 **macOS (decision 68).** The app is `Recita.app`, whose main executable `Contents/MacOS/recita`
 is the updater. `Contents/` also holds `runtime/`, `native/ffmpeg/`, and
@@ -981,7 +982,8 @@ Error taxonomy (normative, inlined from the old plan):
 - **UploadError:** network unavailable, server rejected submission, checksum mismatch,
   retry limit reached.
 - **Updater:** version check unreachable (proceed without updating), download
-  failed/incomplete, checksum mismatch (discard, keep current), replacement failure
+  failed/incomplete, download stalled/timed out (treated as a download failure), checksum
+  mismatch (discard, keep current), replacement failure
   (rollback), app failed to launch post-update (restore backup on next run).
 
 ---
@@ -1749,6 +1751,37 @@ Error taxonomy (normative, inlined from the old plan):
       `.<name>.trash-<uuid>` first. The marker is written temp → fsync → atomic rename before the
       first rename, and an unreadable marker restores every backup. This applies to every
       component on every platform.
+69. **Updater progress window, single-instance lock and download timeouts (2026-12-05, §9,
+    `docs/dev/updater.md` "Progress window", "Concurrency", "Download timeouts").** A click on a
+    slow update used to look like nothing happened, and a second click ran a second updater over
+    the same install dir.
+    - **A separate Swing process on the bundled JRE.** The native-image updater starts
+      `runtime/bin/java[w]` (macOS: the bundle's runtime) on `updater-ui.jar` and drives it over
+      stdin. The jar is embedded in the updater binary and extracted to
+      `<install_dir>/updater-ui.jar`. The window appears only after a 400 ms delay and only once an
+      update is actually being downloaded; runs with no update never show anything. No runtime or a
+      headless JVM means no window, never a failed update.
+    - **Lock.** `<install_dir>/updater.lock` is held with `FileChannel.tryLock`, so the OS drops it
+      when the holder dies. A second updater exits 0 without launching anything (the first one
+      launches the app once). In macOS bundle mode the lock is released before the `execv`
+      hand-off, because `fcntl` locks survive `execv`. If the lock cannot be examined at all, the
+      updater continues without it. *Known limitation:* it serialises updater against updater, not
+      against a running app.
+    - **Timeouts.** Response headers 30 s, no data for 30 s, whole download 45 min; any of them is a
+      download failure (§11), so the current app keeps running and the next launch retries.
+    - **The window's text is an exception to §7's "no display literals".** It runs before and
+      outside the app, with no config, no `LocalizedStringProvider` and possibly no config ever
+      fetched. Five strings, English or Czech by the system locale, live in the window's own
+      code, not in the bundled string set.
+    - **Rejected:** AWT inside the native image (reachability metadata, native libraries and
+      fonts without a `java.home`, and on Windows/Linux the updater binary is never replaced, so a
+      bug there would be permanent); a native toolkit window through `@CFunction` (per-OS code
+      that is hard to test and could only be verified on a real Mac/Windows); terminal output (the
+      Windows image is a GUI-subsystem executable and the macOS one starts from Finder, so no
+      terminal exists).
+    - **Accepted gap:** on Windows and Linux `recita[.exe]` is not a release component, so existing
+      installs keep their old updater (no window, no timeouts, no lock) until reinstalled. macOS
+      gets all of it through bundle updates.
 
 **Still open:**
 

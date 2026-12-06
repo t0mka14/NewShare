@@ -11,12 +11,15 @@ import java.nio.file.StandardCopyOption
 /**
  * Stands in for ditto/codesign/open. [prepare] "extracts" by creating a staged `.app` beside the
  * bundle whose `Contents/marker` holds `new-bundle`, so tests can tell which bundle is where.
- * [prepareResult] overrides the outcome (e.g. a rejection or a local failure).
+ * [prepareResult] overrides the outcome (e.g. a rejection or a local failure). [onRelaunch] and
+ * [onPrepare] let a test observe the moment of a relaunch or a prepare (e.g. event order).
  */
 class FakeBundleInstaller(
     private val prepareResult: BundlePrepareResult? = null,
     private val installFails: Boolean = false,
     private val relaunchSucceeds: Boolean = true,
+    private val onRelaunch: (List<String>) -> Unit = {},
+    private val onPrepare: () -> Unit = {},
 ) : BundleInstaller {
     val prepared = mutableListOf<Path>()
     val expectedVersions = mutableListOf<String?>()
@@ -26,6 +29,7 @@ class FakeBundleInstaller(
 
     override fun prepare(payload: Path, bundle: MacBundle, expectedVersion: String?): BundlePrepareResult {
         prepared.add(payload)
+        onPrepare()
         expectedVersions += expectedVersion
         prepareResult?.let { return it }
         val staged = bundle.staging.resolve(bundle.root.fileName.toString())
@@ -48,6 +52,7 @@ class FakeBundleInstaller(
 
     override fun relaunch(bundle: MacBundle, args: List<String>): Boolean {
         relaunches += args
+        onRelaunch(args)
         return relaunchSucceeds
     }
 }

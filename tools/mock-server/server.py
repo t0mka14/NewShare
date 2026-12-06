@@ -829,6 +829,36 @@ def render_page(store: Store, msg: str, err: str, prefill: str) -> bytes:
 # --------------------------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
+    # Dev-only fault injection for artifact downloads (set from --download-kbps / --stall-after-bytes
+    # in main(); both off by default). Used to exercise the updater's progress window and timeouts.
+    download_kbps = 0
+    stall_after_bytes = -1
+
+    def _copy_artifact(self, f) -> None:
+        """Streams an artifact, optionally throttled and/or hanging after N bytes (dev flags)."""
+        chunk = 64 * 1024
+        if self.download_kbps > 0:
+            chunk = max(1, min(chunk, self.download_kbps * 1024 // 10))  # ~10 writes a second
+        sent = 0
+        started = time.monotonic()
+        while True:
+            want = chunk
+            if self.stall_after_bytes >= 0:
+                want = min(want, self.stall_after_bytes - sent)
+                if want <= 0:
+                    print(f"{now_iso()} stalling artifact download after {sent} bytes", flush=True)
+                    while True:  # hang without closing; the client's stall timeout must end this
+                        time.sleep(3600)
+            data = f.read(want)
+            if not data:
+                return
+            self.wfile.write(data)
+            sent += len(data)
+            if self.download_kbps > 0:
+                ahead = sent / (self.download_kbps * 1024) - (time.monotonic() - started)
+                if ahead > 0:
+                    time.sleep(ahead)
+
     protocol_version = "HTTP/1.1"
     server_version = "ShareMockServer/1.0"
     store: Store  # injected by main()
@@ -960,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if self.command != "HEAD":
                 with open(asset, "rb") as f:
-                    shutil.copyfileobj(f, self.wfile, 64 * 1024)
+                    self._copy_artifact(f)
             return
 
         # app-facing config fetch, plus the /serve alias
@@ -1398,6 +1428,11 @@ def main() -> None:
                     help="absolute base URL clients reach this server on, e.g. "
                          "http://192.168.122.183:10001 — used to build downloadUrl; "
                          "defaults to the request's Host header")
+    ap.add_argument("--download-kbps", type=int, default=0,
+                    help="dev only: throttle release artifact downloads to N KiB/s (0 = off)")
+    ap.add_argument("--stall-after-bytes", type=int, default=-1,
+                    help="dev only: send N bytes of a release artifact, then hang without closing "
+                         "(-1 = off)")
     ap.add_argument("--selftest", action="store_true",
                     help="parse the multipart shapes real clients send, then exit")
     args = ap.parse_args()
@@ -1406,6 +1441,8 @@ def main() -> None:
         raise SystemExit(selftest())
 
     Handler.store = Store(Path(args.data).resolve())
+    Handler.download_kbps = max(0, args.download_kbps)
+    Handler.stall_after_bytes = args.stall_after_bytes
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.public_base_url = args.public_base_url
     httpd.daemon_threads = True

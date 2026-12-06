@@ -17,6 +17,13 @@ data class InstallLayout(val installDir: Path) {
     val markerFile: Path = installDir.resolve("update_pending.json")
     val logFile: Path = installDir.resolve("updater.log")
 
+    /** The [UpdaterLock] file: one updater per install dir at a time. In macOS bundle mode
+     * [installDir] is `~/Library/Application Support/Recita`, so the lock is per user, not per
+     * bundle copy. Never deleted (see [UpdaterLock]).
+     * WARNING: nothing else in the updater process may open or close this file — closing *any*
+     * channel on it drops the process's POSIX (`fcntl`) lock. Only [UpdaterLock] touches it. */
+    val lockFile: Path = installDir.resolve("updater.lock")
+
     /** The updater's record of what is currently installed (see [InstalledStateStore]). */
     val stateFile: Path = installDir.resolve("installed.json")
 

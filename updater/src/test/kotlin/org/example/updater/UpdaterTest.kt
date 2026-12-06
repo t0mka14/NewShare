@@ -4,6 +4,7 @@ import org.example.shared.model.ComponentDescriptor
 import org.example.shared.model.VersionCheckResponse
 import org.example.updater.fakes.FakeAppLauncher
 import org.example.updater.fakes.FakeDownloader
+import org.example.updater.fakes.FakeUpdateProgress
 import org.example.updater.model.InstalledState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -69,6 +70,9 @@ class UpdaterTest {
         fetcher: VersionFetcher,
         downloader: Downloader = FakeDownloader(succeeds = false),
         launcher: FakeAppLauncher = FakeAppLauncher(),
+        beforeHandOff: () -> Unit = {},
+        progress: UpdateProgress = UpdateProgress.NONE,
+        usableSpace: (Path) -> Long = { Long.MAX_VALUE },
     ): Pair<Updater, FakeAppLauncher> {
         val updater = Updater(
             layout = layout,
@@ -77,6 +81,9 @@ class UpdaterTest {
             launcher = launcher,
             replacer = Replacer(UpdaterLog(layout.logFile)),
             log = UpdaterLog(layout.logFile),
+            beforeHandOff = beforeHandOff,
+            progress = progress,
+            usableSpace = usableSpace,
         )
         return updater to launcher
     }
@@ -453,5 +460,270 @@ class UpdaterTest {
         updater.run()
 
         assertFalse(Files.exists(layout.stagingDir))
+    }
+
+    // -- hand-off ------------------------------------------------------------------------------
+
+    @Test
+    fun `the pre-hand-off step runs exactly once, right before the launch`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        val events = mutableListOf<String>()
+        val (updater, _) = newUpdater(
+            layout,
+            VersionFetcher { events += "fetch"; VersionCheckResult.Unreachable },
+            launcher = FakeAppLauncher { events += "launch" },
+            beforeHandOff = { events += "handOff" },
+        )
+
+        updater.run()
+
+        assertEquals(listOf("fetch", "handOff", "launch"), events)
+    }
+
+    @Test
+    fun `the pre-hand-off step runs after an applied update, before the launch`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        seedLedger(layout, release = "1.0.0", "app" to ("app" to "old-checksum"))
+        val payload = zipPackage("app.jar" to "new-jar-bytes")
+        val url = "http://example.test/app.zip"
+        val events = mutableListOf<String>()
+        val (updater, _) = newUpdater(
+            layout,
+            responding(VersionCheckResponse("2.0.0", listOf(component("app", "app", url, sha256(payload))))),
+            downloader = FakeDownloader(payloads = mapOf(url to payload)),
+            launcher = FakeAppLauncher { events += "launch:${layout.appDir.resolve("app.jar").readText()}" },
+            beforeHandOff = { events += "handOff:${layout.appDir.resolve("app.jar").readText()}" },
+        )
+
+        updater.run()
+
+        assertEquals(listOf("handOff:new-jar-bytes", "launch:new-jar-bytes"), events)
+    }
+
+    @Test
+    fun `a failing pre-hand-off step still launches`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        val (updater, launcher) = newUpdater(
+            layout,
+            VersionFetcher { VersionCheckResult.Unreachable },
+            beforeHandOff = { throw IllegalStateException("simulated") },
+        )
+
+        updater.run()
+
+        assertEquals(1, launcher.launchCount)
+        assertTrue(layout.logFile.readText().contains("Pre-hand-off step failed"))
+    }
+
+    // -- progress ------------------------------------------------------------------------------
+
+    /** Nothing that could bring a window up: at most the (harmless) close of a window never shown. */
+    private fun assertNothingShown(progress: FakeUpdateProgress) {
+        assertTrue(progress.events.all { it == "close" }, "no progress may be shown, got ${progress.events}")
+    }
+
+    private fun assertMonotonicEndingAtOne(fractions: List<Double>) {
+        assertTrue(fractions.isNotEmpty(), "progress must be reported")
+        assertEquals(fractions.sorted(), fractions, "the bar must never move backwards: $fractions")
+        assertTrue(fractions.all { it in 0.0..1.0 }, "fractions out of range: $fractions")
+        assertEquals(1.0, fractions.last())
+    }
+
+    @Test
+    fun `no progress is shown when the server is unreachable`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        val progress = FakeUpdateProgress()
+        val (updater, launcher) = newUpdater(layout, VersionFetcher { VersionCheckResult.Unreachable }, progress = progress)
+
+        updater.run()
+
+        assertNothingShown(progress)
+        assertEquals(1, launcher.launchCount)
+    }
+
+    @Test
+    fun `no progress is shown when there is no newer release`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        seedLedger(layout, release = "2.0.0")
+        val progress = FakeUpdateProgress()
+        val (updater, launcher) = newUpdater(
+            layout,
+            responding(VersionCheckResponse("2.0.0", listOf(component("app", "app", "http://x/a.zip", "c")))),
+            progress = progress,
+        )
+
+        updater.run()
+
+        assertNothingShown(progress)
+        assertEquals(1, launcher.launchCount)
+    }
+
+    @Test
+    fun `no progress is shown for a blacklisted release`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        InstalledStateStore(layout.stateFile, UpdaterLog(layout.logFile))
+            .save(InstalledState(release = "1.0.0", failedReleases = listOf("2.0.0")))
+        val progress = FakeUpdateProgress()
+        val (updater, launcher) = newUpdater(
+            layout,
+            responding(VersionCheckResponse("2.0.0", listOf(component("app", "app", "http://x/a.zip", "c")))),
+            downloader = FakeDownloader(),
+            progress = progress,
+        )
+
+        updater.run()
+
+        assertNothingShown(progress)
+        assertEquals(1, launcher.launchCount)
+    }
+
+    @Test
+    fun `no progress is shown when there is too little free space`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        seedLedger(layout, release = "1.0.0")
+        val downloader = FakeDownloader()
+        val progress = FakeUpdateProgress()
+        val (updater, launcher) = newUpdater(
+            layout,
+            responding(VersionCheckResponse("2.0.0", listOf(component("app", "app", "http://x/a.zip", "c")))),
+            downloader = downloader,
+            progress = progress,
+            usableSpace = { 1024L },
+        )
+
+        updater.run()
+
+        assertTrue(downloader.requestedUrls.isEmpty())
+        assertNothingShown(progress)
+        assertEquals(1, launcher.launchCount)
+    }
+
+    @Test
+    fun `an applied update reports download, install, swap and close, then launches`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        seedLedger(layout, release = "1.0.0", "app" to ("app" to "old-checksum"))
+        val payload = zipPackage("app.jar" to "new-jar-bytes")
+        val url = "http://example.test/app.zip"
+        val progress = FakeUpdateProgress()
+        val (updater, launcher) = newUpdater(
+            layout,
+            responding(VersionCheckResponse("2.0.0", listOf(component("app", "app", url, sha256(payload))))),
+            downloader = FakeDownloader(payloads = mapOf(url to payload)),
+            launcher = FakeAppLauncher { progress.events += "launch:${layout.appDir.resolve("app.jar").readText()}" },
+            beforeHandOff = { progress.events += "handOff" },
+            progress = progress,
+        )
+
+        updater.run()
+
+        assertEquals(
+            listOf("downloading:2.0.0", "installing", "beforeSwap:[app]", "close", "handOff", "launch:new-jar-bytes", "close"),
+            progress.milestones,
+            "the window closes before the hand-off; the trailing close is run()'s safety net",
+        )
+        assertMonotonicEndingAtOne(progress.fractions)
+        val firstSwapEvent = progress.events.indexOf("installing")
+        assertTrue(progress.events.indexOfLast { it.startsWith("downloaded:") } < firstSwapEvent, "all downloading precedes installing")
+        assertEquals(1, launcher.launchCount)
+    }
+
+    @Test
+    fun `a failed download still closes the window, then launches once`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        seedLedger(layout, release = "1.0.0")
+        val progress = FakeUpdateProgress()
+        val (updater, launcher) = newUpdater(
+            layout,
+            responding(VersionCheckResponse("2.0.0", listOf(component("app", "app", "http://x/a.zip", "c")))),
+            downloader = FakeDownloader(succeeds = false),
+            launcher = FakeAppLauncher { progress.events += "launch" },
+            progress = progress,
+        )
+
+        updater.run()
+
+        assertEquals(listOf("downloading:2.0.0", "close", "launch", "close"), progress.milestones)
+        assertEquals(1, launcher.launchCount)
+        assertEquals("old-jar-bytes", layout.appDir.resolve("app.jar").readText())
+    }
+
+    @Test
+    fun `a checksum mismatch still closes the window, then launches once`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        seedLedger(layout, release = "1.0.0")
+        val url = "http://x/a.zip"
+        val progress = FakeUpdateProgress()
+        val (updater, launcher) = newUpdater(
+            layout,
+            responding(VersionCheckResponse("2.0.0", listOf(component("app", "app", url, "0".repeat(64))))),
+            downloader = FakeDownloader(payloads = mapOf(url to zipPackage("app.jar" to "x"))),
+            launcher = FakeAppLauncher { progress.events += "launch" },
+            progress = progress,
+        )
+
+        updater.run()
+
+        assertEquals(listOf("downloading:2.0.0", "close", "launch", "close"), progress.milestones)
+        assertEquals(1, launcher.launchCount)
+    }
+
+    @Test
+    fun `a progress display that throws on every call changes nothing`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        seedLedger(layout, release = "1.0.0", "app" to ("app" to "old-checksum"))
+        val payload = zipPackage("app.jar" to "new-jar-bytes")
+        val url = "http://example.test/app.zip"
+        val progress = FakeUpdateProgress(throwing = true)
+        val handOffs = mutableListOf<String>()
+        val (updater, launcher) = newUpdater(
+            layout,
+            responding(VersionCheckResponse("2.0.0", listOf(component("app", "app", url, sha256(payload))))),
+            downloader = FakeDownloader(payloads = mapOf(url to payload)),
+            beforeHandOff = { handOffs += "handOff" },
+            progress = progress,
+        )
+
+        updater.run()
+
+        assertEquals("new-jar-bytes", layout.appDir.resolve("app.jar").readText(), "the update is still applied")
+        assertEquals("2.0.0", readLedger(layout).release)
+        assertEquals(1, launcher.launchCount)
+        assertEquals(listOf("handOff"), handOffs, "a throwing close() must not skip the hand-off step")
+        assertTrue(progress.events.any { it.startsWith("downloaded:") }, "every call was attempted")
+        val log = layout.logFile.readText()
+        assertEquals(1, Regex("Progress display failed").findAll(log).count(), "logged once, not per call")
+    }
+
+    @Test
+    fun `progress over several components never moves backwards and ends full`(@TempDir tempDir: Path) {
+        val layout = buildLayout(tempDir)
+        seedLedger(layout, release = "1.0.0")
+        val ffmpegTarget = "native/ffmpeg/linux-x86_64"
+        val appPayload = zipPackage("app.jar" to "new-jar-bytes")
+        val ffmpegPayload = zipPackage("ffmpeg" to "new-ffmpeg")
+        val appUrl = "http://x/app.zip"
+        val ffmpegUrl = "http://x/ffmpeg.zip"
+        val progress = FakeUpdateProgress()
+        val (updater, _) = newUpdater(
+            layout,
+            responding(
+                VersionCheckResponse("2.0.0", listOf(
+                    component("app", "app", appUrl, sha256(appPayload)),
+                    component("ffmpeg", ffmpegTarget, ffmpegUrl, sha256(ffmpegPayload)),
+                )),
+            ),
+            downloader = FakeDownloader(payloads = mapOf(appUrl to appPayload, ffmpegUrl to ffmpegPayload)),
+            progress = progress,
+        )
+
+        updater.run()
+
+        assertMonotonicEndingAtOne(progress.fractions)
+        // Each of the two downloads owns half the bar: ffmpeg (sorted first) fills 0..0.5.
+        val expected = listOf(0.25, 0.5, 0.5, 0.75, 1.0, 1.0) // FakeDownloader reports half, then all
+        assertEquals(expected.size, progress.fractions.size, "${progress.fractions}")
+        expected.zip(progress.fractions).forEach { (e, a) -> assertEquals(e, a, 0.01, "${progress.fractions}") }
+        assertTrue("beforeSwap:[linux-x86_64, app]" in progress.milestones, "every swap target is announced: ${progress.milestones}")
+        assertEquals("new-jar-bytes", layout.appDir.resolve("app.jar").readText())
     }
 }

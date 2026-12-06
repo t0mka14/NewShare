@@ -1,0 +1,7 @@
+{
+  "resources": [
+    {
+      "glob": "org/example/updater/ui/progress-ui.jar"
+    }
+  ]
+}
