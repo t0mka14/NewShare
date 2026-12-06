@@ -3,16 +3,22 @@
 # that the live version endpoint serves it. Spec: docs/SPEC-release-pipeline.md.
 #
 #   tools/release/release.sh 1.0.3 --from-github          # both platforms, from the CI draft release
-#   tools/release/release.sh 1.0.1                        # local Windows build (production server)
-#   tools/release/release.sh 1.0.1 --server http://192.168.122.183:10001   # test-container build
+#   tools/release/release.sh 1.0.3 --from-github --dry-run   # download + every local check, no upload
+#   tools/release/release.sh 1.0.1 --dry-run              # check a local Windows build, no upload
+#
+# ONLY GITHUB MASTER RELEASES ARE PUBLISHED. share_web is the production container every clinic
+# updates from, so the one path that uploads is --from-github: a v<x.y.z> tag on master, built by
+# CI (the release job in .github/workflows/release.yml) into a draft GitHub Release whose assets were
+# all uploaded by github-actions[bot]. A local build can still be built and checked (--dry-run,
+# --check-only, --verify-live) but never uploaded. This guards the script; the server itself does
+# not know where a file came from.
 #
 # Platforms (a release is a set of per-platform artifacts in one version directory):
 #   windows-x86_64   app, runtime, ffmpeg components + install-recita-windows-x64.zip
 #   macosx-arm64     app, bundle (target @bundle) components + install-recita-macosx-arm64.dmg
 #   --from-github    default: BOTH platforms, all of them must be present and valid.
-#   local build      builds only the host platform (Windows); only windows-x86_64 is checked/uploaded.
-#   --no-build       default: windows-x86_64 only (what Gradle publishWindowsRelease passes);
-#                    pick others explicitly with --platforms.
+#   local build      builds only the host platform (Windows); only windows-x86_64 is checked (--dry-run).
+#   --no-build       default: windows-x86_64 only; pick others explicitly with --platforms.
 #
 # Options:
 #   --from-github      gh release download v<version> (a draft is fine) into
@@ -25,7 +31,7 @@
 #                      http://192.168.122.183:10001/api, because malenia's HTTPS address is not
 #                      reachable from the build machine. Both reach the same backend.
 #   --host ALIAS       ssh alias of the server (default: share_web)
-#   --no-build         publish what is already in packaging/build/release/<version>/
+#   --no-build         check what is already in packaging/build/release/<version>/ (with --dry-run)
 #   --dry-run          run every local check (and the download), upload nothing
 #   --check-only       only the server checks (not yet published, newer than live); no build
 #   --allow-dropping-platform
@@ -33,8 +39,8 @@
 #                      include (that platform's updates and installer link then break)
 #   --verify-live      only the live-endpoint check of an existing build dir (no ssh, no upload)
 #
-# Usually run through Gradle for Windows, which builds first and then calls this with --no-build:
-#   ./gradlew -PappVersion=1.0.1 -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic :packaging:publishWindowsRelease
+# Release flow (docs/dev/releasing.md): merge old_ui into master, tag v<x.y.z> on master and push the
+# tag, wait for CI's draft release, then run: tools/release/release.sh <x.y.z> --from-github
 #
 # Publishing is atomic: files of ALL selected platforms go to <releases>/.incoming-<v>/, are verified
 # there, and only then renamed to <releases>/<v>/. The backend ignores names that are not plain x.y.z,
@@ -46,6 +52,7 @@ PROD_SERVER="https://malenia.feld.cvut.cz/koubic"
 SERVER="$PROD_SERVER"
 VERIFY_API="http://192.168.122.183:10001/api"
 HOST="share_web"
+GH_REPO_PIN="t0mka14/NewShare"   # pinned: a fork's master, Actions and releases must never count as ours
 RELEASES_DIR="${RECITA_RELEASE_SH_TEST_RELEASES_DIR:-/srv/task-protocoller/releases}"   # override for the script's local tests only
 ALL_PLATFORMS=(windows-x86_64 macosx-arm64)
 PLATFORMS=()
@@ -120,11 +127,15 @@ VERIFY_API="${VERIFY_API%/}"
 [[ "$SERVER" =~ ^https?:// ]] || die "--server must start with http:// or https://"
 
 [[ $VERIFY_LIVE -eq 0 ]] || BUILD=0
+# The production rule (see the header): anything that would upload must come from GitHub.
+if [[ $FROM_GITHUB -eq 0 && $DRY_RUN -eq 0 && $CHECK_ONLY -eq 0 && $VERIFY_LIVE -eq 0 ]]; then
+  die "only GitHub releases tagged on master are published to $HOST. Tag v$version on master, let CI build the draft release, then run: release.sh $version --from-github (add --dry-run to only check a local build)"
+fi
 if [[ $FROM_GITHUB -eq 1 ]]; then
   BUILD=0
   [[ ${#PLATFORMS[@]} -gt 0 ]] || PLATFORMS=("${ALL_PLATFORMS[@]}")
   # A CI build is baked for whatever server CI was given; only the production one may reach clients
-  # through this path. A test build goes through the local path (and Gradle's allowTestPublish).
+  # through this path. A test build can only be checked locally (--dry-run), never published.
   [[ "$SERVER" == "$PROD_SERVER" ]] || die "--from-github publishes to production only; refusing --server $SERVER"
 fi
 [[ ${#PLATFORMS[@]} -gt 0 ]] || PLATFORMS=(windows-x86_64)
@@ -353,14 +364,62 @@ if [[ $FROM_GITHUB -eq 1 ]]; then
   # Always a fresh directory: a stale file from an earlier download must never be checked or uploaded.
   # Only master is released: the tag must point at a commit that master contains (the CI release
   # job refuses other tags too; this also catches a release created by hand).
-  tag_on_master=$(cd "$root" && gh api "repos/{owner}/{repo}/compare/v$version...master" --jq .status) \
+  tag_on_master=$(cd "$root" && gh api "repos/$GH_REPO_PIN/compare/v$version...master" --jq .status) \
     || die "cannot compare tag v$version with master on GitHub"
   case "$tag_on_master" in
     ahead|identical) ;;
     *) die "tag v$version is not on master (GitHub compare: $tag_on_master); releases are tagged on master only" ;;
   esac
+  # Built by CI, not uploaded by hand: the release and every asset must come from github-actions[bot].
+  # A draft has no /releases/tags/<tag> URL, so look it up in the release list. The asset digests
+  # captured here are checked against the downloaded bytes below, so the files uploaded are exactly
+  # the files whose origin was checked (no swap between this check and the download).
+  rel_lines=$(gh api --paginate "repos/$GH_REPO_PIN/releases" \
+      --jq ".[] | select(.tag_name == \"v$version\") | @json") \
+    || die "cannot read GitHub release v$version"
+  expected_digests="$(mktemp)"; rel_file="$(mktemp)"
+  printf '%s\n' "$rel_lines" >"$rel_file"
+  "$PY" -I - "$version" "$expected_digests" "$rel_file" <<'EOF' || die "GitHub release v$version is not a CI release (see above)"
+import json, sys
+version, out, rel_file = sys.argv[1:4]
+rels = [json.loads(l) for l in open(rel_file).read().splitlines() if l.strip()]
+bot = "github-actions[bot]"
+def fail(msg):
+    print(f"release: {msg}", file=sys.stderr); sys.exit(1)
+if not rels: fail(f"no GitHub release v{version} (CI creates it as a draft when the tag is pushed)")
+if len(rels) > 1: fail(f"more than one GitHub release is tagged v{version}; delete the extra ones")
+rel = rels[0]
+author = (rel.get("author") or {}).get("login")
+if author != bot: fail(f"release v{version} was created by {author!r}, not by CI ({bot})")
+assets = rel.get("assets") or []
+if not assets: fail(f"release v{version} has no assets")
+lines = []
+for a in assets:
+    uploader = (a.get("uploader") or {}).get("login")
+    if uploader != bot: fail(f"asset {a.get('name')!r} was uploaded by {uploader!r}, not by CI ({bot})")
+    digest = a.get("digest") or ""
+    if not digest.startswith("sha256:"): fail(f"asset {a.get('name')!r} has no sha256 digest on GitHub")
+    lines.append(f"{digest[7:].lower()}  {a['name']}")
+open(out, "w").write("\n".join(lines) + "\n")
+EOF
   rm -rf "$out"; mkdir -p "$out"
-  (cd "$root" && gh release download "v$version" -D "$out") || die "gh release download v$version failed"
+  (cd "$root" && gh release download "v$version" -R "$GH_REPO_PIN" -D "$out") || die "gh release download v$version failed"
+  # Exactly the checked assets, byte for byte: nothing missing, nothing extra.
+  "$PY" -I - "$out" "$expected_digests" <<'EOF' || die "downloaded files differ from the assets checked on GitHub; nothing was published"
+import hashlib, os, sys
+out, expected = sys.argv[1:3]
+want = dict(reversed(l.split("  ", 1)) for l in open(expected).read().splitlines() if l)
+have = set(os.listdir(out))
+bad = sorted(set(want) ^ have)
+for name in sorted(set(want) & have):
+    h = hashlib.sha256()
+    with open(os.path.join(out, name), "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
+    if h.hexdigest() != want[name]: bad.append(name)
+for name in bad: print(f"release: {name}: missing, unexpected or changed", file=sys.stderr)
+sys.exit(1 if bad else 0)
+EOF
+  rm -f "$expected_digests" "$rel_file"
 elif [[ $BUILD -eq 1 ]]; then
   step "building (gradle :packaging:releaseWindowsX64)"
   (cd "$root" && ./gradlew --console=plain -PappVersion="$version" -PserverBaseUrl="$SERVER" :packaging:releaseWindowsX64)
@@ -425,7 +484,7 @@ LIVE_PENDING=0
 step "published $version"
 if [[ $FROM_GITHUB -eq 1 ]]; then
   # The GitHub Release stays a draft until the server serves it; now make it the Latest release.
-  (cd "$root" && gh release edit "v$version" --draft=false --latest) \
+  (cd "$root" && gh release edit "v$version" -R "$GH_REPO_PIN" --draft=false --latest) \
     || echo "release: WARNING: $version is live, but marking GitHub release v$version as published failed; run: gh release edit v$version --draft=false --latest" >&2
 fi
 echo "Clients reach it through $SERVER. From a network that reaches it, check:"

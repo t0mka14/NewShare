@@ -5,6 +5,7 @@ import org.example.shared.model.VersionCheckResponse
 import org.example.updater.fakes.FakeAppLauncher
 import org.example.updater.fakes.FakeBundleInstaller
 import org.example.updater.fakes.FakeDownloader
+import org.example.updater.fakes.FakeUpdateProgress
 import org.example.updater.model.InstalledState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -56,6 +57,8 @@ class UpdaterBundleModeTest {
             bundleMode: BundleMode? = mode,
             now: Instant = Instant.parse("2026-12-03T12:00:00Z"),
             replacer: Replacer = Replacer(log),
+            beforeHandOff: () -> Unit = {},
+            progress: UpdateProgress = UpdateProgress.NONE,
         ) = Updater(
             layout = layout,
             fetcher = VersionFetcher {
@@ -68,6 +71,8 @@ class UpdaterBundleModeTest {
             stateStore = store,
             now = { now },
             bundleMode = bundleMode,
+            beforeHandOff = beforeHandOff,
+            progress = progress,
         )
 
         /** A [Replacer] whose renames of [failFrom] into the trash fail — i.e. a restore of that
@@ -749,5 +754,155 @@ class UpdaterBundleModeTest {
         assertEquals(1, f.launcher.launchCount)
         assertNotNull(f.ledger())
         assertTrue(f.ledger().failedReleases.isEmpty(), "a marker naming nothing swapped blacklists nothing")
+    }
+
+    // -- hand-off ------------------------------------------------------------------------------
+
+    @Test
+    fun `after a bundle swap the pre-hand-off step runs once, before the relaunch`(@TempDir root: Path) {
+        val events = mutableListOf<String>()
+        val f = Fixture(root, installer = FakeBundleInstaller(onRelaunch = { events += "relaunch:$it" }))
+        f.store.save(oldLedger())
+
+        f.updater(
+            VersionCheckResponse("1.0.1", listOf(bundleComponent("bv2"))), bothPayloads(),
+            beforeHandOff = { events += "handOff:${f.bundleMarker()}" },
+        ).run()
+
+        assertEquals(listOf("handOff:new-bundle", "relaunch:[${UpdaterConfig.POST_BUNDLE_SWAP_ARG}]"), events)
+        assertEquals(0, f.launcher.launchCount)
+    }
+
+    @Test
+    fun `after a recovery restored the bundle the pre-hand-off step runs once, before the relaunch`(@TempDir root: Path) {
+        val events = mutableListOf<String>()
+        val f = Fixture(root, installer = FakeBundleInstaller(onRelaunch = { events += "relaunch:$it" }))
+        Files.writeString(f.bundle.contents.resolve("marker"), "unconfirmed-new-bundle")
+        makeBundleBackup(f)
+        f.store.save(InstalledState(release = "1.0.1").withComponent("bundle", "@bundle", "new-sum", "t", "bv2"))
+        marker(f, bundleEntry(f))
+
+        f.updater(null, beforeHandOff = { events += "handOff:${f.bundleMarker()}" }).run()
+
+        assertEquals(listOf("handOff:known-good-bundle", "relaunch:[]"), events)
+        assertEquals(0, f.launcher.launchCount)
+    }
+
+    @Test
+    fun `a failed relaunch falls back to the launcher without a second pre-hand-off step`(@TempDir root: Path) {
+        val events = mutableListOf<String>()
+        val f = Fixture(
+            root,
+            installer = FakeBundleInstaller(relaunchSucceeds = false, onRelaunch = { events += "relaunch" }),
+        )
+        f.store.save(oldLedger())
+        val launcher = FakeAppLauncher { events += "launch" }
+
+        Updater(
+            f.layout,
+            VersionFetcher { VersionCheckResult.Available(VersionCheckResponse("1.0.1", listOf(bundleComponent("bv2")))) },
+            bothPayloads(), launcher, Replacer(f.log), f.log, f.store,
+            bundleMode = f.mode,
+            beforeHandOff = { events += "handOff" },
+        ).run()
+
+        assertEquals(listOf("handOff", "relaunch", "launch"), events)
+    }
+
+    @Test
+    fun `a failed relaunch after a recovery restore skips seeding and updates and launches once`(@TempDir root: Path) {
+        val events = mutableListOf<String>()
+        val f = Fixture(
+            root,
+            installer = FakeBundleInstaller(relaunchSucceeds = false, onRelaunch = { events += "relaunch:$it" }),
+        )
+        Files.writeString(f.bundle.contents.resolve("marker"), "unconfirmed-new-bundle")
+        makeBundleBackup(f)
+        f.store.save(InstalledState(release = "1.0.1").withComponent("bundle", "@bundle", "new-sum", "t", "bv2"))
+        marker(f, bundleEntry(f))
+        val launcher = FakeAppLauncher { events += "launch" }
+
+        Updater(
+            f.layout,
+            {
+                events += "fetch"
+                VersionCheckResult.Available(VersionCheckResponse("1.0.2", listOf(bundleComponent("bv3"), appComponent)))
+            },
+            bothPayloads(), launcher, Replacer(f.log), f.log, f.store,
+            bundleMode = f.mode,
+            afterRecovery = { events += "afterRecovery" },
+            beforeHandOff = { events += "handOff" },
+        ).run()
+
+        assertEquals(listOf("handOff", "relaunch:[]", "launch"), events, "no seeding, no version check, one launch")
+        assertEquals("known-good-bundle", f.bundleMarker(), "the restore itself stands")
+        assertEquals("old-jar", f.jar(), "nothing was updated")
+        assertTrue(f.installer.prepared.isEmpty())
+        assertEquals(1, launcher.launchCount)
+    }
+
+    // -- progress ------------------------------------------------------------------------------
+
+    @Test
+    fun `a bundle update verifies before preparing and closes the window before the hand-off and relaunch`(@TempDir root: Path) {
+        val progress = FakeUpdateProgress()
+        val f = Fixture(
+            root,
+            installer = FakeBundleInstaller(
+                onPrepare = { progress.events += "prepare" },
+                onRelaunch = { progress.events += "relaunch:$it" },
+            ),
+        )
+        f.store.save(oldLedger())
+
+        f.updater(
+            VersionCheckResponse("1.0.1", listOf(bundleComponent("bv2"), appComponent)), bothPayloads(),
+            beforeHandOff = { progress.events += "handOff" },
+            progress = progress,
+        ).run()
+
+        assertEquals(
+            listOf(
+                "downloading:1.0.1", "verifying", "prepare", "installing", "beforeSwap:[Recita.app, app]",
+                "close", "handOff", "relaunch:[${UpdaterConfig.POST_BUNDLE_SWAP_ARG}]", "close",
+            ),
+            progress.milestones,
+        )
+        val fractions = progress.fractions
+        assertEquals(fractions.sorted(), fractions, "never backwards, across the verifying step too")
+        assertEquals(1.0, fractions.last())
+        assertEquals(0, f.launcher.launchCount)
+    }
+
+    @Test
+    fun `a bundle update blocked by an unwritable bundle shows nothing`(@TempDir root: Path) {
+        val progress = FakeUpdateProgress()
+        val f = Fixture(root, writable = false)
+        f.store.save(oldLedger())
+
+        f.updater(VersionCheckResponse("1.0.1", listOf(bundleComponent("bv2"))), bothPayloads(), progress = progress).run()
+
+        assertTrue(progress.events.all { it == "close" }, "no window for a skipped release: ${progress.events}")
+        assertEquals(1, f.launcher.launchCount)
+    }
+
+    @Test
+    fun `a failed relaunch after a bundle swap still launches exactly once, after the window closed`(@TempDir root: Path) {
+        val progress = FakeUpdateProgress()
+        val f = Fixture(root, installer = FakeBundleInstaller(relaunchSucceeds = false, onRelaunch = { progress.events += "relaunch" }))
+        f.store.save(oldLedger())
+        val launcher = FakeAppLauncher { progress.events += "launch" }
+
+        Updater(
+            f.layout,
+            VersionFetcher { VersionCheckResult.Available(VersionCheckResponse("1.0.1", listOf(bundleComponent("bv2")))) },
+            bothPayloads(), launcher, Replacer(f.log), f.log, f.store,
+            bundleMode = f.mode,
+            progress = progress,
+        ).run()
+
+        val tail = progress.milestones.dropWhile { it != "close" }
+        assertEquals(listOf("close", "relaunch", "launch", "close"), tail)
+        assertEquals(1, launcher.launchCount)
     }
 }

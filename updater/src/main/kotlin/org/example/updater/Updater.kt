@@ -30,11 +30,21 @@ import java.time.Instant
  *
  * 1. **Nothing is swapped until every payload is downloaded and verified.** Otherwise an `app.jar`
  *    could land while the runtime it needs never arrives.
- * 2. **Every exit path ends in exactly one [launcher] call** (or, in bundle mode, one successful
- *    relaunch) — §9 pt 4 and §11: unreachable server, failed download, bad checksum and failed swap
- *    all fall back to launching whatever is installed, never leaving the user stranded.
+ * 2. **Every run that holds the updater lock ends in exactly one launch**: one [launcher] call or,
+ *    in bundle mode, one successful relaunch, preceded by exactly one hand-off step (closing the
+ *    [progress] display, then [beforeHandOff]) — §9 pt 4 and §11: unreachable server, failed
+ *    download, bad checksum and failed swap all fall back to launching whatever is installed, never
+ *    leaving the user stranded. A misbehaving [progress] display cannot break this: every call to
+ *    it is wrapped ([ui]).
  * 3. **The marker is durable and written before the first rename**, and nothing is deleted under a
  *    meaningful name ([Replacer]), so a crash at any instant leaves a state recovery can undo.
+ *
+ * **Progress** ([progress]) is shown only while an update is really under way:
+ * `downloading(release)` once the update is planned and the free-space check passed (the only
+ * call that can bring a window up) → `downloaded(fraction)` as bytes arrive ([DownloadMeter]) →
+ * `verifying()` before the macOS bundle is prepared → `installing()` and `beforeSwap(targets)`
+ * before the first file is touched → `close()` in the hand-off step, and in any case when [run]
+ * ends.
  */
 class Updater(
     private val layout: InstallLayout,
@@ -52,26 +62,91 @@ class Updater(
     private val afterRecovery: () -> Unit = {},
     /** After a bundle swap failed for a local reason, releases needing the bundle wait this long. */
     private val bundleSwapCooldown: Duration = Duration.ofHours(24),
+    /**
+     * Runs once, immediately before the first hand-off attempt: [AppLauncher.launch], or
+     * [BundleInstaller.relaunch] in bundle mode. Whatever must not outlive this process's turn
+     * goes here — Bootstrap releases the [UpdaterLock] in bundle mode, because `execv` keeps
+     * `fcntl` locks and a relaunched updater must be able to take the lock itself. A relaunch
+     * that fails falls back straight to [launcher] without running this again — after a
+     * recovery restore too, where seeding and the update check are then skipped, because
+     * nothing may touch the install dir once this has run. Failures are logged and never stop
+     * the hand-off.
+     */
+    private val beforeHandOff: () -> Unit = {},
+    /** What the user sees of an update in progress (see the class comment). Never allowed to
+     * affect the outcome: every call goes through [ui]. */
+    private val progress: UpdateProgress = UpdateProgress.NONE,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val bundleRoot: Path? get() = bundleMode?.bundle?.root
+    private var handedOff = false
+    @Volatile private var progressFailureLogged = false
 
     /**
      * Ends in exactly one of: [launcher] launched, or the bundle relaunched (bundle mode only, and
-     * only when that relaunch actually started — otherwise [launcher] still runs).
+     * only when that relaunch actually started — otherwise [launcher] still runs). [beforeHandOff]
+     * runs exactly once, right before whichever of the two is attempted first; nothing touches
+     * the install dir after it (a failed restore relaunch skips seeding and the update check).
+     *
+     * The caller is expected to hold the [UpdaterLock] for the install dir: recovery, seeding and
+     * swaps assume no other updater touches it meanwhile. A caller that lost the lock to another
+     * updater does not run this at all (that updater does the one launch).
      */
     fun run() {
-        val restoredBundle = recoverFromPreviousRun()
-        if (restoredBundle && relaunchBundle(emptyList())) return
-        runCatching { afterRecovery() }.onFailure { log.error("Start-up step after recovery failed", it) }
-        val swappedBundle = planUpdate()?.let { applyUpdate(it) } ?: false
-        if (swappedBundle && relaunchBundle(listOf(UpdaterConfig.POST_BUNDLE_SWAP_ARG))) return
-        launcher.launch(layout)
+        try {
+            val restoredBundle = recoverFromPreviousRun()
+            if (restoredBundle) {
+                if (relaunchBundle(emptyList())) return
+                // The hand-off step has already run (in bundle mode it released the lock), so nothing
+                // may touch the install dir any more: no seeding, no update — just launch what is there.
+                log.warn("Skipping seeding and the update check after the failed relaunch")
+                launcher.launch(layout)
+                return
+            }
+            runCatching { afterRecovery() }.onFailure { log.error("Start-up step after recovery failed", it) }
+            val swappedBundle = planUpdate()?.let { applyUpdate(it) } ?: false
+            if (swappedBundle && relaunchBundle(listOf(UpdaterConfig.POST_BUNDLE_SWAP_ARG))) return
+            handOff()
+            launcher.launch(layout)
+        } finally {
+            // Normally already closed by handOff(); this catches an exception escaping the flow, so
+            // a window never outlives the run that showed it.
+            ui { close() }
+        }
+    }
+
+    /**
+     * The hand-off step, the first time only: closes the [progress] display — before
+     * [beforeHandOff], so neither the window's pipe nor (macOS) the lock that step releases
+     * survives into the launched app or across `execv` — then runs [beforeHandOff].
+     */
+    private fun handOff() {
+        if (handedOff) return
+        handedOff = true
+        ui { close() }
+        runCatching { beforeHandOff() }.onFailure { log.error("Pre-hand-off step failed", it) }
+    }
+
+    /**
+     * Calls [progress], swallowing anything it throws (logged once per run): the display must
+     * never cost the launch or stop an update. Also used on the downloading thread (through a
+     * [DownloadListener]), where an escaping exception would fail the download.
+     */
+    private inline fun ui(action: UpdateProgress.() -> Unit) {
+        try {
+            progress.action()
+        } catch (t: Throwable) {
+            if (!progressFailureLogged) {
+                progressFailureLogged = true
+                runCatching { log.warn("Progress display failed (${t.describe()}); continuing without it") }
+            }
+        }
     }
 
     private fun relaunchBundle(args: List<String>): Boolean {
         val mode = bundleMode ?: return false
         log.info("Relaunching through ${mode.bundle.root}")
+        handOff()
         val started = runCatching { mode.installer.relaunch(mode.bundle, args) }
             .onFailure { log.error("Relaunch through the bundle failed", it) }
             .getOrDefault(false)
@@ -357,6 +432,8 @@ class Updater(
             log.error("Only $free bytes free at ${layout.installDir}; need $REQUIRED_FREE_BYTES. Skipping the update")
             return false
         }
+        // The only trigger for a visible window: an update is definitely about to download.
+        ui { downloading(plan.release) }
 
         val stagedBundle = mutableMapOf<String, Path>()
         try {
@@ -373,6 +450,10 @@ class Updater(
                     return false
                 }
             }
+            ui { installing() }
+            // Before anything moves: a window running on a runtime (or bundle) about to be
+            // replaced closes now, releasing its files (Windows) and leaving the bundle (macOS).
+            ui { beforeSwap(plan.components.map { it.target }) }
             if (!discardStaleBackups(plan)) return false
             return commit(plan, stagedBundle) && plan.components.any { it.isBundle }
         } finally {
@@ -389,13 +470,18 @@ class Updater(
      */
     private fun acquire(plan: UpdatePlan, stagedBundle: MutableMap<String, Path>): Acquired {
         Files.createDirectories(layout.stagingDir)
-        for (component in plan.components) {
+        val meter = DownloadMeter(plan.components.size)
+        for ((index, component) in plan.components.withIndex()) {
             val payload = layout.stagingDir.resolve(component.payloadName)
             log.info("Downloading ${component.id} from ${component.descriptor.url}")
-            if (!downloader.download(component.descriptor.url, payload)) {
+            // Runs on the downloading thread; ui {} makes sure it can never throw into the download.
+            val listener = DownloadListener { received, total -> ui { downloaded(meter.update(index, received, total)) } }
+            if (!downloader.download(component.descriptor.url, payload, listener)) {
                 log.warn("Download of ${component.id} failed; applying nothing")
                 return Acquired.FAILED
             }
+            // Fills this download's share even when its size was unknown.
+            ui { downloaded(meter.completed(index)) }
             if (!Sha256.matches(payload, component.descriptor.checksum)) {
                 // Not evidence of a bad release: a captive portal or a truncated transfer looks
                 // exactly like this. Retry at the next launch, as for every component.
@@ -405,6 +491,7 @@ class Updater(
             if (component.isBundle) {
                 // From here on the bytes are exactly what was published: a failure is the release's.
                 val mode = bundleMode!!
+                ui { verifying() }
                 when (val result = mode.installer.prepare(payload, mode.bundle, identityVersion(component.descriptor))) {
                     is BundlePrepareResult.Staged -> stagedBundle[component.id] = result.app
                     is BundlePrepareResult.Rejected -> {

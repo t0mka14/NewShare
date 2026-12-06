@@ -14,10 +14,13 @@ import java.nio.file.Path
  */
 object ComponentTarget {
     /** Never writable by an update: the updater must not touch `data/` at all (§9 pt 5), and the
-     * rest are the updater's own control files. */
+     * rest are the updater's own control files — including the [UpdaterLock] file (replacing it
+     * would drop the lock) and the extracted progress window ([ProcessProgressWindow.JAR_NAME] and
+     * its temp file), which may be open in a running window process. */
     private val FORBIDDEN_ROOTS = setOf("data")
     private val FORBIDDEN_NAMES = setOf(
         "updater.properties", "update_pending.json", "installed.json", "updater.log", "update-staging",
+        "updater.lock", ProcessProgressWindow.JAR_NAME, "${ProcessProgressWindow.JAR_NAME}.tmp",
     )
 
     /** The one target that is not install-dir-relative: the running macOS `.app` bundle. */

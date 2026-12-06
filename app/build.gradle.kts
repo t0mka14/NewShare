@@ -162,7 +162,7 @@ abstract class GenerateServerJson : DefaultTask() {
 
 /** Validated and normalised root `serverBaseUrl` (http/https, no trailing slash). */
 val normalizedServerBaseUrl: String =
-    (providers.gradleProperty("serverBaseUrl").orNull ?: "http://192.168.122.183:10001")
+    (providers.gradleProperty("serverBaseUrl").orNull ?: "https://malenia.feld.cvut.cz/koubic")
         .trim().trimEnd('/').also {
             require(it.startsWith("http://") || it.startsWith("https://")) {
                 "serverBaseUrl must start with http:// or https://, got \"$it\""

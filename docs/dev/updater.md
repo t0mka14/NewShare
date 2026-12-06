@@ -3,7 +3,7 @@
 Normative source: spec §9 (flow), §11 "Updater" (error taxonomy), §10.1 (required unit-test
 items). Implemented in `:updater` (Phase 4); models shared with `:app` live in `:shared`.
 
-Deliberately minimal — this is not a general-purpose updater. No UI, no delta updates, no
+Deliberately minimal — this is not a general-purpose updater. No UI beyond a progress window shown only while an update downloads/installs, no delta updates, no
 channels, no rollback history beyond one backup generation.
 
 ## Install layout
@@ -14,6 +14,8 @@ The updater assumes it runs from `<install_dir>`, laid out as:
 <install_dir>/
   recita[.exe]
   updater.properties      optional — see "Configuration" below
+  updater.lock            single-instance lock, never deleted (see "Concurrency")
+  updater-ui.jar          the progress window, extracted from the updater binary when an update runs
   installed.json          what the updater believes is installed (see "Components")
   update_pending.json     present only between a replace and a confirmed app launch
   update-staging/         verified payloads, between download and swap; cleared every run
@@ -41,9 +43,17 @@ place these paths are derived from `installDir`.
    *also* treated as "not newer" (§10.1), not as an error. A release listed in the ledger's
    `failedReleases` is skipped (see "Failed-launch recovery").
 4. **If newer**, for the components whose checksum differs from the ledger's:
+   - The progress window starts here (`progress.downloading(release)`), after the plan and the
+     free-space check — see "Progress window". Runs that stop earlier never show anything.
    - Download to a temp file inside `install_dir` (same filesystem, for a cheap same-volume
      `ATOMIC_MOVE` later if ever needed). Download failure ⇒ discard, keep current app.
    - Verify SHA-256 against `checksum`. Mismatch ⇒ discard, keep current app (§11).
+   - macOS bundle: `progress.verifying()` while the bundle is extracted and checked (no measurable
+     progress); then `progress.installing()` and `progress.beforeSwap(targets)`. If a target about
+     to be replaced overlaps the window's own runtime in either direction (`runtime/` — or the whole
+     `.app` in bundle mode — lies under the target, or the target lies under it), the window is
+     **closed first**: an open file blocks the rename on Windows, and on macOS the bundle would be
+     moved from under it. App- or ffmpeg-only updates keep the window up.
    - Write `update_pending.json` (the marker) — **before anything moves**; see the next section.
    - `Replacer.backup()`: rename `app/` → `app.backup/` (deletes any pre-existing stale
      backup first, defensively).
@@ -58,7 +68,9 @@ place these paths are derived from `installDir`.
    - On success the marker stays put and `app.backup/` is deliberately **not** deleted; both
      survive until the next updater run confirms the new version launched successfully. If the
      apply was abandoned and rolled back, the marker is removed again — nothing is pending.
-5. **Launch**: `runtime/bin/java -jar app/app.jar` via `ProcessBuilder`, working directory
+5. **Close, then launch**: the progress window is closed (`progress.close()`, in the hand-off step,
+   and in any case when `run()` ends) **before** the launch, so the `execv` on macOS never carries
+   an open pipe or a child process across the hand-off. Then **launch**: `runtime/bin/java -jar app/app.jar` via `ProcessBuilder`, working directory
    `install_dir`, output/error discarded, **not waited on** (§9 pt 3 — the updater exits
    right after starting the app). If `runtime/` doesn't exist (dev/unpackaged layout), falls
    back to the launching JVM's own `java` (`java.home`) — or, when there is no `java.home`
@@ -99,8 +111,9 @@ Consequences worth knowing:
   `app.jar` could land while the runtime it needs never arrived. If any component fails, none are
   applied; if a swap fails midway, every component already swapped is rolled back in reverse.
 - **`target` is a path from the network** and is validated by `ComponentTarget` before use —
-  absolute paths, `..`, anything escaping the install directory, and anything under `data/` are
-  rejected, and one bad target aborts the whole release rather than applying part of it.
+  absolute paths, `..`, anything escaping the install directory, anything under `data/`, and the
+  updater's own files (`updater.properties`, `installed.json`, `update_pending.json`, `updater.log`,
+  `update-staging`, `updater.lock`, `updater-ui.jar` and its `.tmp`) are rejected, and one bad target aborts the whole release rather than applying part of it.
 - **Executable bits are restored after unzipping.** `java.util.zip` cannot read unix modes, so
   `runtime/bin/java` and `ffmpeg` would otherwise arrive non-executable and the launch would fail
   confusingly. `Replacer` marks anything directly under a `bin/` directory, plus `ffmpeg`.
@@ -273,6 +286,108 @@ Recita.app/Contents/{MacOS/recita, runtime/, native/ffmpeg/, Resources/{sami.icn
   leaves no app at the bundle's path, only `.Recita.app.backup`. The fix is
   `renamex_np(RENAME_SWAP)`, an atomic exchange, through one more `@CFunction`. Not done yet.
 
+## Progress window
+
+Without feedback a slow update looks like a click that did nothing. While an update downloads and
+installs, a small window shows what is going on. Sources: `updater/.../ProgressWindow.kt`
+(`ProcessProgressWindow`), `UpdateProgress.kt` (the interface and `DownloadMeter`), and the
+`:updater-ui` module (plain Java, no dependencies).
+
+**Process model.** The window is a separate process: `java -jar <install_dir>/updater-ui.jar`
+(with `-Xmx48m -XX:+UseSerialGC -XX:TieredStopAtLevel=1`; on macOS also `-Xdock:name=Recita`, the
+bundle's icon and `-Dapple.awt.application.name=Recita`), working directory the install dir,
+stdout/stderr discarded. Java is the bundled JRE only: macOS bundle mode uses the bundle's
+`Contents/runtime/bin/java`; otherwise `runtime/bin/javaw.exe` on Windows (never `java.exe`, which
+would open a console) or `runtime/bin/java`. No PATH or `java.home` fallback.
+
+**Protocol** (stdin, one ASCII line per command; `ProgressCommand` in `:updater-ui`):
+
+| line | meaning |
+|---|---|
+| `DOWNLOADING <release>` | label "Downloading update <release>" (the release is sanitised: printable ASCII, no spaces, 64 chars) |
+| `PROGRESS <permille>` | overall download progress 0..1000; turns the bar back to determinate |
+| `VERIFYING` / `INSTALLING` | indeterminate bar with the matching label |
+| `CLOSE` | close the window and exit; end of stdin does the same |
+
+Unknown lines are tolerated in both directions. `DownloadMeter` turns per-download byte counts
+into one never-decreasing fraction: the manifest carries no sizes, so each component gets an equal
+share of the bar, filled by its `Content-Length`.
+
+**Show delay.** The window process starts at once, but the window appears only after
+`--show-delay-ms` (400 ms), so a fast update finishes without flashing it up.
+
+**The download thread never blocks on the window.** Commands are `offer`ed to a bounded queue
+(64) drained by one daemon writer thread; `PROGRESS` is throttled to 10 per second. A hung child
+can only block the writer thread, and further commands are dropped.
+
+**Why not AWT inside the native image, nor a native toolkit.** AWT in a native image needs
+reachability metadata, shared libraries and fonts without a `java.home`, and on Windows/Linux the
+updater binary is never replaced by an update, so a bug there would be permanent. A native window
+through `@CFunction` means per-OS code testable only on real machines. The jlink runtime already
+ships `java.desktop` (the app needs it), so the window costs a few kilobytes of Java.
+
+**Text.** Five strings in `Messages`, English or Czech by the system display locale
+(`Locale.Category.DISPLAY`, language `cs`).
+They are in code, not in the app's string set: the window runs outside the app with no config.
+
+**Fallbacks.** No bundled runtime, a missing embedded jar, a failed extraction or start, or the
+first write error (the child died) each log one line and mean "no window"; the update proceeds
+unchanged. The window process reads stdin from its first instant: its main thread makes no AWT
+call, the window is set up on a separate thread, and commands arriving before it exists are
+condensed (last `DOWNLOADING` plus the last command after it) and replayed. So a headless JVM
+(`GraphicsEnvironment.isHeadless()`), a hanging toolkit start-up or a crashed window never stop it
+draining stdin. `Updater` wraps every progress call, and `Bootstrap` falls back to no progress if
+the window cannot even be created, so a broken display can never cost the launch. Logging inside
+`ProcessProgressWindow` never throws either: a full disk cannot skip a kill.
+
+**`close()`** sends `CLOSE`, closes stdin, waits up to 3 s for the process, then `destroyForcibly`
+and waits up to 2 s; once the process is gone it also closes the updater's end of the pipe, so no
+descriptor crosses the macOS `execv`. It is idempotent. SIGPIPE: a write to a dead child raises SIGPIPE, which the
+JVM and the GraalVM native image catch with a no-op handler (verified on the Linux image by
+`kill -PIPE` and `kill -9` of the window mid-download); macOS is unverified, see "Manual
+verification".
+
+**Jar extraction.** `updater-ui.jar` is embedded in the native image as
+`org/example/updater/ui/progress-ui.jar` and extracted to `<install_dir>/updater-ui.jar` (outside
+`app/`, `runtime/` and the staging dir, so no swap touches it) through a temp file and rename, only
+when the bytes differ. If the rename fails but a jar exists (Windows: a leftover window holds it),
+the existing one is used.
+
+## Concurrency
+
+`UpdaterLock` takes an OS file lock (`FileChannel.tryLock`) on `<install_dir>/updater.lock` before
+anything that touches the install dir (recovery, seeding, swaps). It is an OS lock, not a "file
+exists" convention, so a crash or kill never leaves a stale lock. The file is never deleted (that
+would reopen the unlink/relock race).
+
+- **A second instance exits quietly:** `Busy` logs one line and exits 0 without launching
+  anything; the first updater launches the app once. A lock that cannot be examined at all
+  (`Unavailable`) logs a warning and the updater continues without it.
+- **Windows/Linux:** the holder keeps the lock until it has started the app and exits; the app does
+  not inherit it.
+- **macOS bundle mode:** `fcntl` locks survive `execv`, so the lock is **released just before the
+  hand-off** (`beforeHandOff`). A relaunch through a restored bundle is a full updater run that
+  needs the lock itself. The `--post-bundle-swap` branch takes no lock: it is started by the
+  holder, which released it, and only launches.
+- **Known limitation:** this guards updater against updater, not updater against a running app. A
+  click while the app is open still runs recovery and a possible update under it.
+
+## Download timeouts
+
+`HttpDownloader` (`Downloader.kt`) previously had only a 10 s connect timeout, so a server that accepted a
+connection and went silent hung the updater, and the app never started. Now:
+
+| limit | default | covers |
+|---|---|---|
+| headers | 30 s | request sent until response headers arrive |
+| stall | 30 s | longest gap between two body chunks (time in the listener does not count) |
+| overall | 45 min | the whole download, a backstop against a trickle that never quite stalls |
+
+Any of them fails the download like any other failure: the partial file is discarded, the current
+app keeps running, and the next launch retries. 30 s tolerates a slow clinic network without
+making a dead connection hang the start; 45 min is far
+longer than any real component needs, and no user waits more than that.
+
 ## Why `java.net.http` instead of Ktor
 
 `:updater` is a candidate for native-image packaging later (§9 mentions GraalVM native-image
@@ -287,6 +402,7 @@ dependency is `kotlinx-serialization-json`, needed to decode `VersionCheckRespon
 |---|---|
 | version check unreachable | `HttpVersionFetcher` → `VersionCheckResult.Unreachable` → `Updater` skips the update |
 | download failed/incomplete | `Downloader.download()` returns `false` → `Updater` discards, keeps current app |
+| download stalled / timed out (headers, no data, overall) | `Downloader` logs it and returns `false`, same as a failed download (see "Download timeouts") |
 | checksum mismatch | `Sha256.matches()` → `Updater` discards, keeps current app |
 | replacement failure (rollback) | `Replacer.replace()` catches `IOException`, restores backup internally, returns `false` |
 | app failed to launch post-update (restore backup on next run) | `update_pending.json` marker + `BackupDecision` (see above) |
@@ -305,12 +421,15 @@ loopback `com.sun.net.httpserver.HttpServer` — no mocking framework, no extern
 rollback, recovery through `FakeBundleInstaller`), `DittoBundleInstallerTest` (scripted
 ditto/codesign/open/self-test, plus the real process runner's timeout), `MacExecLauncherTest`
 (execv fallback), `BootstrapTest` (start-up wiring, post-swap, the macOS `/` guard),
-`ReplacerTrashTest` (trash-rename rule) and `LedgerJsonCompatibilityTest`.
+`ReplacerTrashTest` (trash-rename rule) and `LedgerJsonCompatibilityTest`. Progress and
+concurrency: `ProgressWindowTest` (command line, java lookup, protocol, queue and fallbacks),
+`DownloadMeterTest`, `UpdaterLockTest`, and the timeout/listener cases in `HttpDownloaderTest`.
+The window itself is tested in `:updater-ui` (`ProgressCommandTest`).
 `AppVersionTest` (parsing, comparison, malformed-version handling) and `ComponentDescriptorJsonTest`
 live in `:shared` next to the models.
 
 ```bash
-./gradlew :updater:test :shared:test
+./gradlew :updater:test :updater-ui:test :shared:test
 ```
 
 ## Packaging (implemented 2026-09-08)
@@ -342,6 +461,13 @@ console window appears; the updater never writes to stdout/stderr, only to `upda
 `repairGraalvmLaunchers` is Linux-only and skips itself on Windows. The launched app runs via
 `runtime/bin/javaw.exe`. Build with `./gradlew :packaging:releaseWindowsX64`.
 
+**Embedded progress window.** `:updater`'s `processResources` takes the `:updater-ui` jar (the
+`progressUiJar` configuration) as `org/example/updater/ui/progress-ui.jar`, and the native image
+includes it through its `reachability-metadata.json`. `:packaging`'s `computeBundleVersion` hashes
+`updater-ui/src/main` and `updater-ui/build.gradle.kts`, so a UI change bumps the macOS bundle.
+The jlink runtime lists `java.desktop` for the app and the window both. The window's icon is the
+app's artwork scaled to 64x64 by `:updater-ui:scaledIcon`.
+
 See `docs/dev/packaging-and-deployment.md` §1b for the full install layout and release flow.
 
 ## Known gaps / explicitly out of scope here
@@ -349,9 +475,37 @@ See `docs/dev/packaging-and-deployment.md` §1b for the full install layout and 
 - **macOS packaging**, and all code signing (Authenticode / macOS notarization), remain untouched.
   linux-x64 and windows-x64 are built and verified. Bundle mode (above) is implemented and unit-tested
   on Linux, but execv, ditto, codesign, `open -n` and translocation have not yet run on a real Mac.
+- **Windows/Linux keep the old updater.** `recita[.exe]` is not a release component, so existing
+  installs run their old updater (no progress window, no download timeouts, no lock) until they
+  are reinstalled. macOS gets all of it through bundle updates.
 - **The endpoint is derived from `serverBaseUrl`.** `updater.properties` is generated by `:packaging`
   as `-PupdateEndpoint` if given, else `${serverBaseUrl}/api/version/latest` (root `serverBaseUrl`
-  property, default the test container `http://192.168.122.183:10001`; plain HTTP, no auth there).
+  property, default malenia `https://malenia.feld.cvut.cz/koubic`; `-PserverBaseUrl=http://192.168.122.183:10001`
+  targets the plain-HTTP test container).
   The same property is baked into `app.jar` for config/upload/check-in/logs.
 - **CWD assumption for the marker path** (see above) — revisit if packaging launches the app
   differently.
+
+## Manual verification (progress window, lock, timeouts)
+
+No separate Mac checklist document exists yet; these items complement the real-Mac list in
+`docs/HANDOFF-2026-12-04-ci-mac-release.md`. Use `tools/mock-server/server.py --download-kbps N`
+to make an update slow enough to see, and `--stall-after-bytes N` for the timeout.
+
+macOS (watch `~/Library/Application Support/Recita/updater.log`):
+
+- The Dock shows "Recita" (with the app icon, not "java") for the progress window.
+- The window closes **before** the `execv` hand-off and before the bundle swap: no progress
+  window remains while the app starts, and no leftover `java` process
+  (`pgrep -fl updater-ui`).
+- SIGPIPE: kill the window (`pkill -f updater-ui.jar`) mid-download. The updater must carry on and
+  finish the update (the Linux image does; macOS is unverified).
+- A second click while an update runs exits quietly and opens no second window.
+- `--stall-after-bytes`: the update is abandoned after about 30 s and the current app launches.
+
+Windows:
+
+- A forced runtime update (a release with a changed `runtime` component) swaps successfully: the
+  window is closed before the swap, so `runtime/bin/javaw.exe` is not held open.
+- The app window gets focus after the progress window closes.
+- No console window appears at any point.

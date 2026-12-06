@@ -96,7 +96,7 @@ jobs:
           ./gradlew --console=plain
           -PappVersion="$V"
           -PserverBaseUrl="$SERVER_BASE_URL"
-          :app:test :updater:test :shared:test :packaging:releaseWindowsX64
+          :app:test :updater:test :updater-ui:test :shared:test :packaging:releaseWindowsX64
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -190,7 +190,7 @@ jobs:
           echo "NOTARIZE_ARGS=-PmacNotarize=true" >> "$GITHUB_ENV"
 
       # :app:test runs in the windows job only: the app's tests are platform-neutral and the macOS
-      # runner bills at 10x the Linux rate. :updater:test and :shared:test run here because bundle
+      # runner bills at 10x the Linux rate. :updater:test, :updater-ui:test and :shared:test run here because bundle
       # mode is macOS code.
       # GraalVM 25 Community is auto-provisioned by Gradle's foojay toolchain resolver.
       - name: Build and test
@@ -208,7 +208,7 @@ jobs:
             -PappVersion="$V" \
             -PserverBaseUrl="$SERVER_BASE_URL" \
             "${ARGS[@]+"${ARGS[@]}"}" \
-            :updater:test :shared:test :packaging:releaseMacosArm64
+            :updater:test :updater-ui:test :shared:test :packaging:releaseMacosArm64
 
       # Report-only for now: lists every Mach-O whose minimum macOS is above Info.plist's 12.0.
       # Turn the warning into an error once the pilot output is known to be clean.

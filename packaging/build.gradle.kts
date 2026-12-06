@@ -150,7 +150,7 @@ val jlinkRuntime = tasks.register<JlinkRuntimeTask>("jlinkRuntime") {
         listOf(
             "java.base",
             "jdk.unsupported",  // skiko -> sun.misc.Unsafe
-            "java.desktop",     // AWT/Swing for the Compose window, javax.sound for audio
+            "java.desktop",     // AWT/Swing for the Compose window, javax.sound for audio; also the updater's progress window
             "java.logging",
             "java.naming",      // logback context selector
             "java.management",  // logback JMX configurator
@@ -178,7 +178,7 @@ val updateEndpoint: Provider<String> = providers.gradleProperty("updateEndpoint"
             "serverBaseUrl must start with http:// or https://, got \"$url\""
         }
         "$url/api/version/latest"
-    }.orElse("http://192.168.122.183:10001/api/version/latest")
+    }.orElse("https://malenia.feld.cvut.cz/koubic/api/version/latest")
 )
 
 val generateUpdaterProperties = tasks.register("generateUpdaterProperties") {
@@ -654,7 +654,8 @@ fun notarize(file: File, stapleTarget: File = file) {
  * file, which jlink writes as `JAVA_RUNTIME_VERSION=…` / `MODULES=…`), the GraalVM, Kotlin,
  * kotlinx-serialization and ffmpeg versions, the updater endpoint, the signing identity and
  * notarization switch, and the content of
- * `updater/src/main`, `shared/src/main`, `updater/build.gradle.kts`, `packaging/macos` and
+ * `updater/src/main`, `shared/src/main`, `updater-ui/src/main`, `updater/build.gradle.kts`,
+ * `updater-ui/build.gradle.kts`, `packaging/macos` and
  * `app/icons/sami.icns`. Test sources are left out on purpose: they never reach the bundle.
  *
  * It is computed once, here, into a file; the Info.plist, the seed installed.json and the manifest
@@ -701,6 +702,9 @@ val computeBundleVersion = tasks.register<BundleVersionTask>("computeBundleVersi
         rootProject.fileTree("updater/src/main"),
         rootProject.fileTree("shared/src/main"),
         rootProject.file("updater/build.gradle.kts"),
+        // The progress window is embedded in the updater binary, so a UI change changes the bundle.
+        rootProject.fileTree("updater-ui/src/main"),
+        rootProject.file("updater-ui/build.gradle.kts"),
         fileTree("macos") { exclude("**/.DS_Store") },
         rootProject.file("app/icons/sami.icns"),
         // JAVA_RUNTIME_VERSION + MODULES: the JDK build and the final (jdeps + explicit) module list.
@@ -1129,33 +1133,16 @@ val releaseWindowsX64 = tasks.register("releaseWindowsX64") {
 }
 
 // --------------------------------------------------------------------------------------
-// Publishing (docs/SPEC-release-pipeline.md): the build runs in Gradle, everything that talks to
-// the server stays in tools/release/release.sh, so the script still works on its own.
-//
-//   ./gradlew -PappVersion=1.0.1 -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic :packaging:publishWindowsRelease
+// Publishing (docs/dev/releasing.md): only GitHub releases tagged on master and built by CI reach
+// share_web, through `tools/release/release.sh <x.y.z> --from-github`. Gradle builds and checks; it
+// never uploads. publishWindowsRelease is kept only to say so.
 // --------------------------------------------------------------------------------------
 
 val releaseScript: File = rootProject.file("tools/release/release.sh")
 
 /** The serverBaseUrl the app and updater are built with (same normalisation as :app). */
 val publishServerBaseUrl: String = providers.gradleProperty("serverBaseUrl")
-    .map { it.trim().trimEnd('/') }.orElse("http://192.168.122.183:10001").get()
-
-/**
- * share_web is the server malenia serves to every clinic, so a build pointing anywhere else (the
- * gradle.properties default is the plain-HTTP test container) would cut real clients off from
- * their server after they update. Only an explicit -PallowTestPublish=true lets one through.
- */
-fun requirePublishableServer() {
-    val allowTest = providers.gradleProperty("allowTestPublish").map { it.toBoolean() }.getOrElse(false)
-    if (!publishServerBaseUrl.startsWith("https://") && !allowTest) {
-        throw GradleException(
-            "Refusing to publish a build for '$publishServerBaseUrl': releases on share_web reach every " +
-                "client. Pass -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic, or " +
-                "-PallowTestPublish=true for a deliberate test-container release."
-        )
-    }
-}
+    .map { it.trim().trimEnd('/') }.orElse("https://malenia.feld.cvut.cz/koubic").get()
 
 /** Git Bash on Windows (not WSL's System32\bash.exe, which cannot see the Windows ssh config). */
 fun bashExecutable(): String {
@@ -1179,7 +1166,6 @@ fun Exec.runReleaseScript(vararg mode: String) {
 val checkReleasePublishable = tasks.register<Exec>("checkReleasePublishable") {
     group = "recita packaging"
     description = "Fails fast (before the build) when the version is already published or not newer than the live release."
-    doFirst { requirePublishableServer() }
     runReleaseScript("--check-only")
 }
 
@@ -1187,11 +1173,18 @@ val checkReleasePublishable = tasks.register<Exec>("checkReleasePublishable") {
 releaseWindowsX64.configure { mustRunAfter(checkReleasePublishable) }
 tasks.named("releaseChecksums") { mustRunAfter(checkReleasePublishable) }
 
-tasks.register<Exec>("publishWindowsRelease") {
+// share_web is the production container every clinic updates from, and only GitHub master releases
+// may reach it (tools/release/release.sh header). Fails before building anything.
+tasks.register("publishWindowsRelease") {
+    val version = releaseVersion   // read at configuration time (configuration-cache friendly)
     group = "recita packaging"
-    description = "Builds the Windows release and publishes it to share_web (tools/release/release.sh)."
-    dependsOn(checkReleasePublishable, releaseWindowsX64)
-    doFirst { requirePublishableServer() }
-    runReleaseScript("--no-build")
+    description = "Removed: production releases come only from GitHub master (see docs/dev/releasing.md)."
+    doFirst {
+        throw GradleException(
+            "Local builds are no longer published. Merge old_ui into master, tag v$version on master " +
+                "and push the tag; CI builds a draft release. Then run: tools/release/release.sh " +
+                "$version --from-github. To check a local build instead: " +
+                "tools/release/release.sh $version --dry-run"
+        )
+    }
 }
-requireHost("publishWindowsRelease", "Windows", hostIsWindows)

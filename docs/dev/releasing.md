@@ -1,100 +1,135 @@
 # Releasing a new version
 
-How to build a new Windows release of Recita and publish it, so that every installed client updates
-itself on its next start. Background and design: [`docs/SPEC-release-pipeline.md`](../SPEC-release-pipeline.md),
+How to release Recita (Windows x64 and macOS arm64) so that every installed client updates itself on
+its next start. Background and design: [`docs/SPEC-release-pipeline.md`](../SPEC-release-pipeline.md),
 [`updater.md`](updater.md), [`packaging-and-deployment.md`](packaging-and-deployment.md).
+
+**Policy (since 2026-12-05).** Only a GitHub release tagged `v<x.y.z>` **on `master`** and **built by CI**
+may be published to `share_web`, the production container every clinic updates from. `release.sh`
+uploads only with `--from-github`, and refuses a release or asset that was not created by
+`github-actions[bot]`. A local build can be built and checked, never published.
 
 ## TL;DR
 
-From Git Bash in the repo root, on the Windows build machine:
+1. Merge `old_ui` into `master` through a pull request (`gh pr create -B master -H old_ui -t "Release 1.0.3" -b ""`;
+   merge it once the required checks and a code-owner review are in).
+2. Tag the merge commit on `master` and push the tag:
+   `git fetch origin master && git tag -a v1.0.3 origin/master -m "Recita 1.0.3" && git push origin v1.0.3`
+3. Wait for the CI `release` job to create the draft GitHub Release `v1.0.3` (both platforms).
+4. From a machine with `gh` (authenticated), `ssh share_web` and Python 3:
 
 ```bash
-./gradlew -PappVersion=1.0.2 -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic :packaging:publishWindowsRelease
+tools/release/release.sh 1.0.3 --from-github --dry-run   # download + every local check, uploads nothing
+tools/release/release.sh 1.0.3 --check-only              # server checks: not published yet, newer than live
+tools/release/release.sh 1.0.3 --from-github             # the real thing
 ```
 
-It ends with `==> published 1.0.2` and `BUILD SUCCESSFUL`. Anything else means nothing was
-published, or the release was withdrawn again (see [When it fails](#when-it-fails)).
+The real run ends with `==> published 1.0.3` and marks the GitHub Release published and Latest.
+Anything else means nothing was published, or the release was withdrawn again (see
+[When it fails](#when-it-fails)).
+
+`./gradlew :packaging:publishWindowsRelease` no longer publishes: it fails immediately and prints
+this guidance.
 
 ## How it fits together
 
 ```
-build machine (Windows)                share_web container                 clinic PC
------------------------                ---------------------------          ------------------
-gradlew publishWindowsRelease   ssh    /srv/task-protocoller/releases/     recita.exe
-  1. server checks  ─────────────────▶   1.0.1/  1.0.2/ ...                  GET .../api/version/latest
-  2. build release                       read by the web backend  ◀───────── ?platform=windows-x86_64
-  3. release.sh: upload, verify, mv      GET /api/version/latest            downloads changed parts,
-  4. live check   ◀───────────────────   GET /api/version/download/<v>/..   starts the app
+GitHub                                  machine running release.sh      share_web container           clinic PC
+------                                  ---------------------------     -------------------------     ---------------
+PR old_ui -> master                                                     /srv/task-protocoller/        recita[.exe] / Recita.app
+tag v1.0.3 on master                                                      releases/                   GET .../api/version/latest
+CI: windows + macos jobs                release.sh 1.0.3 --from-github    1.0.2/  1.0.3/ ...           ?platform=<platform>
+CI: release job -> draft release ─────▶ 1. download, check (bot-built)
+                                        2. server checks          ssh ─▶ .incoming-1.0.3/ -> 1.0.3/
+                                        3. live check  ◀──────────────  GET /api/version/latest
+GitHub release marked Latest  ◀───────  4. gh release edit --latest
 ```
 
 - Clients reach the server as `https://malenia.feld.cvut.cz/koubic`. malenia reverse-proxies that
   path to the `share_web` container (also reachable internally as `http://192.168.122.183:10001`).
   Publishing to `share_web` therefore publishes to every clinic.
 - The backend reads the releases directory on every request. No restart, no database.
-- A release is three components plus an install bundle: `app-windows-x86_64.zip`, `runtime-windows-x86_64.zip`,
-  `ffmpeg-windows-x86_64.zip`, `install-recita-windows-x64.zip`. Clients download only the components
-  whose checksum changed. An app-only release costs them about 80 MB.
+- A release is, per platform, components plus an install bundle (file lists under
+  [CI draft releases](#ci-draft-releases)). Clients download only the components whose checksum (Mac
+  `bundle`: version) changed. An app-only release costs them about 80 MB.
 
-## Prerequisites (once per build machine)
+## Prerequisites
+
+CI builds, so no JDK, MSVC or Windows host is needed to publish. On the machine that runs
+`release.sh --from-github`:
 
 | What | Check |
 |---|---|
-| Windows x64 host (jlink and native-image build only for the host OS) | — |
-| Git for Windows (Git Bash: `bash`, `ssh`, `scp`, `sha256sum`, `curl`) | `bash --version` |
-| Python 3 on `PATH` (release.sh uses it to read JSON and zips) | `python --version` |
-| VS 2022 Build Tools, C++ workload (native `recita.exe`) | `"/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath` prints a path |
+| `gh` CLI, authenticated as a repo member with write access (only they can see and download a draft release) | `gh auth status` |
+| `bash`, `ssh`, `scp`, `sha256sum`, `curl` (Git Bash on Windows works) | `bash --version` |
+| Python 3 on `PATH` (release.sh uses it to read JSON and zips) | `python3 --version` |
 | `ssh share_web` works without a password prompt (`~/.ssh/config` alias, root key) | `ssh -o BatchMode=yes share_web true` |
 | VPN MTU 1400 (larger MTU makes big uploads hang) | see the web repo's `docs/container_deployment.md` |
 
-Install the Build Tools without winget (elevated PowerShell):
+To open the PR and push the tag you also need push rights on the repository. `master` requires the
+checks `only-from-old_ui`, `meta`, `windows`, `macos` and a code-owner review (see
+`.github/CODEOWNERS`); admins may bypass.
 
-```powershell
-$exe = "$env:TEMP\vs_BuildTools.exe"
-Invoke-WebRequest https://aka.ms/vs/17/release/vs_BuildTools.exe -OutFile $exe
-Start-Process $exe -Wait -ArgumentList '--quiet','--wait','--norestart','--add','Microsoft.VisualStudio.Workload.VCTools','--includeRecommended'
-```
+Building a release locally (to check it with `--dry-run`) additionally needs a Windows x64 host with
+the VS 2022 Build Tools C++ workload. That is not needed to publish.
 
 ## Releasing step by step
 
 ### 1. Pick the version
 
 - See what is live: `curl -s 'http://192.168.122.183:10001/api/version/latest?platform=windows-x86_64'`
-  (or the malenia URL from a network that reaches it).
+  (or the malenia URL from a network that reaches it), and the same with `platform=macosx-arm64`.
 - The new version must be plain `x.y.z` and **strictly newer** than the live one. Clients ignore
   anything else, and the pipeline refuses it.
-- **Normal release (the app changed):** pass only `-PappVersion=x.y.z`. The release version follows it.
-- **Runtime- or ffmpeg-only release:** keep `appVersion` and pass `-PreleaseVersion=x.y.z`. Clients then
-  skip re-downloading `app-<platform>.zip`.
+- CI derives the version from the tag (`v<x.y.z>` -> `-PappVersion=<x.y.z>`), so app version and
+  release version are the same. A runtime- or ffmpeg-only release with a separate `-PreleaseVersion`
+  is therefore not available through CI.
 - Never set `releaseVersion` in `gradle.properties`. A pinned value silently overrides every
   `-PappVersion` (it once published app 1.0.1 as release 1.0.0).
 - Published versions are immutable. To ship a fix, bump again.
 
 ### 2. Make sure the code is what you want to ship
 
-- Work from the branch you release (`old_ui` today), with a clean tree, committed and pushed.
-- Run the tests: `./gradlew :app:test :updater:test :shared:test`.
+- Everything to ship is committed and pushed on `old_ui` (`master` accepts changes only from there).
+- CI runs the tests on every `old_ui` and `master` push; run them locally first if you like:
+  `./gradlew :app:test :updater:test :shared:test`.
 
-### 3. Publish
+### 3. Merge to master and tag
+
+- Open the PR and merge it with a merge commit (so `master` keeps the `old_ui` history):
+  `gh pr create -B master -H old_ui -t "Release X.Y.Z" -b ""`, then `gh pr merge --merge`. Branch
+  protection requires `only-from-old_ui`, `meta`, `windows`, `macos` and a code-owner review.
+- Tag the merge commit and push the tag:
+  `git fetch origin master && git tag -a vX.Y.Z origin/master -m "Recita X.Y.Z" && git push origin vX.Y.Z`.
+- CI refuses a tag that is not on `master` (the `meta` job), and so does `release.sh --from-github`.
+
+### 4. Wait for the CI draft release
+
+The tag push starts `.github/workflows/release.yml`: the `windows` and `macos` jobs build and test,
+then the `release` job creates the **draft** GitHub Release `vX.Y.Z` with every file
+([details](#ci-draft-releases)). Check it with `gh release view vX.Y.Z` (a draft is visible only to
+repo members).
+
+### 5. Check, then publish
 
 ```bash
-./gradlew -PappVersion=<x.y.z> -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic :packaging:publishWindowsRelease
+tools/release/release.sh X.Y.Z --from-github --dry-run   # download + every local check, uploads nothing
+tools/release/release.sh X.Y.Z --check-only              # server checks (--dry-run skips them)
+tools/release/release.sh X.Y.Z --from-github             # the real thing
 ```
 
-This takes about 1–3 minutes. In order, it:
+The real run, in order ([checks in detail](#publishing-a-ci-release-both-platforms)):
 
-1. **`checkReleasePublishable`**, seconds, before any build: confirms the server is reachable, the
-   version is not published yet, and it is newer than the live release.
-2. **`releaseWindowsX64`**: builds `packaging/build/release/<x.y.z>/` with every artifact and a
-   `.sha256` sidecar for each.
-3. **`tools/release/release.sh --no-build`**:
-   1. checks that the build matches the server and version: the updater endpoint and the URL
-      baked into `app.jar` must both be `-PserverBaseUrl`
-   2. uploads only the declared artifacts to `releases/.incoming-<x.y.z>/` (invisible to clients)
-   3. verifies the checksums on the server, then renames the directory to `<x.y.z>/`. This is the
-      moment the release goes live.
-   4. checks the live endpoint: the release number, every component's checksum and size, and
-      the install bundle. If this fails, it **withdraws** the release by renaming it to
-      `.failed-<x.y.z>-<timestamp>`.
+1. refuses unless the tag is on `master` and the GitHub release and every asset were created by
+   `github-actions[bot]`;
+2. downloads the release into `packaging/build/release/X.Y.Z/` (wiped first) and runs the local
+   checks for both platforms;
+3. runs the server checks: reachable, not published yet, newer than live, no platform dropped;
+4. uploads to `releases/.incoming-X.Y.Z/` (invisible to clients), verifies the checksums on the server,
+   then renames the directory to `X.Y.Z/`. This is the moment the release goes live;
+5. checks the live endpoint for each platform; if that fails, it **withdraws** the release by renaming
+   it to `.failed-X.Y.Z-<timestamp>`;
+6. marks the GitHub Release published and Latest (`gh release edit vX.Y.Z --draft=false --latest`).
 
 Expected tail:
 
@@ -102,59 +137,57 @@ Expected tail:
 ==> checking the live endpoint (http://192.168.122.183:10001/api)
 release 1.0.2
   app: ok  .../api/version/download/1.0.2/app-windows-x86_64.zip  79775494 bytes
-  runtime: ok  ...
-  ffmpeg: ok  ...
-  install-recita-windows-x64.zip: ok  ...
+  ...
 ==> published 1.0.2
 ```
 
-### 4. Check through malenia
+### 6. Check through malenia
 
-The build machine cannot reach malenia, so the pipeline verifies through the internal address.
-From a network that reaches malenia, run:
+The machine that runs the script may not reach malenia, so the pipeline verifies through the internal
+address. From a network that reaches malenia, run:
 
 ```bash
 curl 'https://malenia.feld.cvut.cz/koubic/api/version/latest?platform=windows-x86_64'
+curl 'https://malenia.feld.cvut.cz/koubic/api/version/latest?platform=macosx-arm64'
 ```
 
-It must show the new `release`. `url` values are relative (`download/<v>/app-<platform>.zip`). That is
+Each must show the new `release`. `url` values are relative (`download/<v>/app-<platform>.zip`). That is
 intended: the updater resolves them against its endpoint.
 
-### 5. What happens on clinic PCs
+### 7. What happens on clinic PCs
 
-Each install updates itself the next time someone starts it through `recita.exe`. It downloads
-the changed components, swaps them in with rollback, and starts the app. The window title shows
-the new version (`Recita (v1.0.2)`). If the new app does not start, the next run restores the
-previous version and skips that release until a newer one appears.
+Each install updates itself the next time someone starts it through `recita.exe` (Windows) or
+`Recita.app` (Mac). It downloads the changed components, swaps them in with rollback, and starts the
+app. The window title shows the new version (`Recita (v1.0.2)`). If the new app does not start, the next
+run restores the previous version and skips that release until a newer one appears.
 
 **`recita.exe` itself is never updated** (it is not a component). Updater changes reach clinics
 only through a fresh install bundle (next step).
 
-### 6. New installs
+### 8. New installs
 
-Hand out `packaging/build/release/<x.y.z>/install-recita-windows-x64.zip`. It is also downloadable from
-`https://malenia.feld.cvut.cz/koubic/api/version/download/<x.y.z>/install-recita-windows-x64.zip`.
+Hand out the installer from the release: `install-recita-windows-x64.zip` or
+`install-recita-macosx-arm64.dmg` (from the GitHub release, or from
+`https://malenia.feld.cvut.cz/koubic/api/version/download/<x.y.z>/<file>`).
 
-1. Unzip it into a folder the user can write to (the app keeps `data/` next to itself; not
-   `Program Files`).
-2. Start `recita.exe` (pin a shortcut to it, not to the jar).
-3. The first start may show a SmartScreen warning: the binaries are not signed yet.
+1. Windows: unzip it into a folder the user can write to (the app keeps `data/` next to itself; not
+   `Program Files`), and start `recita.exe` (pin a shortcut to it, not to the jar). The first start may
+   show a SmartScreen warning: the binaries are not signed yet.
+2. Mac: drag Recita to Applications. Without signing secrets the build is ad-hoc signed: confirm
+   "Open Anyway" once.
 
-## Test releases (test container)
+## Checking a local build
 
-To try the update flow without real clients picking up a test build:
+A local build can never be uploaded, but it can be built and checked:
 
 ```bash
-./gradlew -PappVersion=9.0.0 -PallowTestPublish=true :packaging:publishWindowsRelease   # default serverBaseUrl = test container
+./gradlew -PappVersion=1.0.2 :packaging:releaseWindowsX64      # Windows host only
+tools/release/release.sh 1.0.2 --dry-run                       # build + local checks, no upload
 ```
 
-- Without `-PallowTestPublish=true`, any non-`https://` server is refused. A test build on
-  `share_web` would be offered to every malenia client and cut them off from their server.
-- **Always remove a test release right after the test**, and pick a version far above
-  production so it can't be confused with one:
-  `ssh share_web 'rm -rf /srv/task-protocoller/releases/9.0.0'`.
-- Test installs: unzip that version's `install-recita-windows-x64.zip` into a scratch folder and run its
-  `recita.exe`. Its log is `updater.log` next to it.
+To try the update flow end to end, publish with `tools/release/publish.sh` to a **mock** server
+(`SSH_HOST`/`SSH_PORT`, see [`tools/mock-server/README.md`](../../tools/mock-server/README.md)). It
+refuses `share_web` (192.168.122.183 / `share_web`).
 
 ## Withdrawing a release
 
@@ -172,17 +205,22 @@ ssh share_web 'mv /srv/task-protocoller/releases/1.0.2 /srv/task-protocoller/rel
 ## CI draft releases
 
 **Branches.** `old_ui` is the development line, and `master` is the release line.
-- A push to `old_ui` builds, tests, and replaces the rolling **`latest-build`** pre-release. Its version is the highest `v*` tag so far, or `1.0.0` before the first tag. That number is never above the next release, so an install from `latest-build` still updates to the next real release.
+- A push to `old_ui` builds, tests, and replaces the rolling **`latest-build`** pre-release. Its version is the highest `v*` tag so far, or `1.0.0` before the first tag. That number is never above the next release, so an install from `latest-build` still updates to the next real release. `release.sh` never uses it.
 - A push to `master` builds and tests only.
-- A release starts as a merge of `old_ui` into `master`. `master` accepts changes only through a pull request from `old_ui`: branch protection requires a PR and the `only-from-old_ui` check (`.github/workflows/master-guard.yml`), enforced for admins too. A fix therefore has to be on `old_ui` first.
-  - Open and merge the PR: `gh pr create -B master -H old_ui -t "Release X.Y.Z" -b ""`, then `gh pr merge --merge`. Prefer a merge commit, so `master` keeps the `old_ui` history.
-  - Tag the merge commit and push the tag: `git fetch origin master && git tag -a vX.Y.Z origin/master -m "Recita X.Y.Z" && git push origin vX.Y.Z`.
-  - CI refuses a tag that is not on `master`, and so does `release.sh --from-github`.
-  - The GitHub Release stays a draft until `release.sh X.Y.Z --from-github` has published it to share_web and the live check passed. Then the script marks it published and Latest.
+- `master` accepts changes only through a pull request from `old_ui` (`.github/workflows/master-guard.yml`, check `only-from-old_ui`), plus the `meta`, `windows` and `macos` checks and a code-owner review; admins may bypass.
+- The GitHub Release stays a draft until `release.sh X.Y.Z --from-github` has published it to share_web and the live check passed. Then the script marks it published and Latest.
 
 Tag builds (`vX.Y.Z`) are built by the CI workflow (`.github/workflows/release.yml`): the `windows`
-job builds the Windows files above, and the `macos` job (Apple Silicon runner) builds the macOS
+job builds the Windows files, and the `macos` job (Apple Silicon runner) builds the macOS
 files:
+
+| File | What it is |
+|---|---|
+| `app-windows-x86_64.zip`, `runtime-windows-x86_64.zip`, `ffmpeg-windows-x86_64.zip` | components `app`, `runtime`, `ffmpeg` |
+| `install-recita-windows-x64.zip` | first install on Windows |
+| `manifest-windows-x86_64.json` | the Windows manifest |
+
+macOS:
 
 | File | What it is |
 |---|---|
@@ -203,15 +241,17 @@ existing release for the tag.
 
 ### Publishing a CI release (both platforms)
 
-The CI runners cannot reach share_web, so publishing stays manual, from a machine that has `gh`
-(logged in, repo member), `ssh share_web` and Python 3 (Git Bash on Windows works):
+The CI runners cannot reach share_web, so the upload is a manual step, from a machine that has `gh`
+(logged in, repo member), `ssh share_web` and Python 3 (Git Bash on Windows works). It is the only way
+to publish:
 
 ```bash
 tools/release/release.sh 1.0.3 --from-github --dry-run   # download + every check, uploads nothing
 tools/release/release.sh 1.0.3 --from-github             # the real thing
 ```
 
-`--from-github` runs `gh release download v1.0.3` (the draft is fine) into
+`--from-github` first requires that tag `v1.0.3` is on `master` and that the GitHub release and every
+asset were authored/uploaded by `github-actions[bot]`. Then it runs `gh release download v1.0.3` (the draft is fine) into
 `packaging/build/release/1.0.3/` (wiped first), then follows the `--no-build` path for **both**
 platforms. Per platform it checks that
 
@@ -238,7 +278,8 @@ a current release of `gh` (developed against 2.x; the minimum version that downl
 verified).
 
 `--from-github` refuses any `--server` other than production, and a CI build baked for anything else
-fails the endpoint check. A test-container release must be built locally (see Test releases).
+fails the endpoint check. A test-container release cannot be made this way; use a mock server
+(see [Checking a local build](#checking-a-local-build)).
 
 | Platform | Artifacts (each with `.sha256`) |
 |---|---|
@@ -253,10 +294,8 @@ release number, every component's checksum and size, the installer's size, and t
 fails, the whole release is withdrawn (`.failed-<v>-<timestamp>`).
 
 **Which platforms a run covers.** `--from-github` always means both (override with
-`--platforms`). A local build produces only the host platform, so `release.sh <v>` and the Gradle
-`publishWindowsRelease` handle `windows-x86_64` only; a version published that way has no Mac
-files (clients on Mac get an empty component list). Selecting other platforms with a local build
-is refused.
+`--platforms`). A local build produces only the host platform, so a local `--dry-run` checks
+`windows-x86_64` only; selecting other platforms with a local build is refused.
 
 **Never silently drop a platform.** The backend picks "latest" from the newest version directory
 whatever the platform, and serves the install links (`/version/download/latest/<installer>`) only
@@ -269,48 +308,57 @@ If the ssh connection drops, or the script is interrupted (Ctrl-C, SIGTERM) afte
 renamed into place but before its live check passed, the script withdraws it again on exit. If it
 cannot reach the server to do so it says so: then check `releases/` by hand.
 
-With `--no-build` choose platforms explicitly, e.g.
-`--no-build --platforms windows-x86_64,macosx-arm64` for a directory you assembled yourself.
+With `--no-build` (checks only, with `--dry-run`) choose platforms explicitly, e.g.
+`--no-build --dry-run --platforms windows-x86_64,macosx-arm64` for a directory you assembled yourself.
 
 ## Running the script directly
 
-`tools/release/release.sh` also runs on its own (Git Bash):
-
 ```bash
+tools/release/release.sh 1.0.3 --from-github [--dry-run]     # the only path that uploads
 tools/release/release.sh 1.0.2 --check-only                  # only the server checks
-tools/release/release.sh 1.0.2 --dry-run                     # build + local checks, no upload
-tools/release/release.sh 1.0.2 --no-build                    # publish an existing build
-tools/release/release.sh 1.0.3 --from-github [--dry-run]     # CI draft release, both platforms
+tools/release/release.sh 1.0.2 --dry-run                     # local build + local checks, no upload
+tools/release/release.sh 1.0.2 --no-build --dry-run          # check an existing build directory
 tools/release/release.sh 1.0.3 --verify-live --no-build      # only re-run the live-endpoint check
 tools/release/release.sh --help
 ```
 
-Options: `--from-github`, `--platforms a,b`, `--server URL` (default malenia), `--verify-api URL`
-(default internal :10001/api), `--host ALIAS` (default `share_web`). Gradle equivalents: `-PserverBaseUrl`, `-PreleaseVerifyApi`,
-`-PbashPath` (if Git Bash is not in `C:\Program Files\Git`).
+Without `--from-github` and without one of `--dry-run`, `--check-only`, `--verify-live`, the script
+refuses with `only GitHub releases tagged on master are published to share_web`.
+
+Options: `--from-github`, `--platforms a,b`, `--server URL` (default malenia; `--from-github` accepts
+only that), `--verify-api URL` (default internal :10001/api), `--host ALIAS` (default `share_web`),
+`--allow-dropping-platform`. Gradle equivalents for a local check build: `-PserverBaseUrl`,
+`-PreleaseVerifyApi`, `-PbashPath` (if Git Bash is not in `C:\Program Files\Git`).
 
 ## When it fails
 
 | Message | Meaning / fix |
 |---|---|
-| `Refusing to publish a build for 'http://…'` | You forgot `-PserverBaseUrl=https://malenia.feld.cvut.cz/koubic`. For a test release, add `-PallowTestPublish=true`. |
+| `only GitHub releases tagged on master are published to share_web` | You ran a local build without `--from-github`. Tag on master, let CI build, run `release.sh <v> --from-github`. |
+| `Local builds are no longer published` (Gradle `publishWindowsRelease`) | Same policy; the task only prints the way. |
+| `no GitHub release v<x.y.z>` | CI has not created the draft yet (check the `release` job), or the tag was not pushed. |
+| `created by … not by CI (github-actions[bot])` / `assets uploaded by …` | The release or an asset was made by hand. Delete it (`gh release delete vX.Y.Z`), and let CI recreate it from the tag. |
+| tag not on master | The tag points at a commit outside `master`. Delete it and tag the merge commit on `master`. |
+| `--from-github publishes to production only` | Do not pass `--server` with `--from-github`. |
 | `x.y.z is already published` | Versions are immutable: bump. |
 | `x.y.z is not newer than the live release` | Bump above the live version. |
 | `cannot read the live release … (HTTP 000)` | Server unreachable: VPN down, or `share_web` is stopped. Nothing was built or uploaded. |
 | `live endpoint answered 200 with an unreadable body` | `--verify-api` points at a non-API path (the frontend answers 200 with HTML), or nginx lost its `/api/` block. |
 | `build does not match --server/version` | The details are printed above the message. Usually a stale build published with `--no-build`, or an app version newer than the release (`releaseVersion` pinned somewhere). |
-| `releaseWindowsX64 must run on Windows` | Wrong host. |
-| `nativeCompile` fails, `cl.exe` / MSVC not found | Install the Build Tools (prerequisites). |
+| `releaseWindowsX64 must run on Windows` | Wrong host for a local check build. |
+| `nativeCompile` fails, `cl.exe` / MSVC not found | Local check build only: install the VS 2022 Build Tools C++ workload. |
 | `… withdrawn to …/.failed-x.y.z-…` | Uploaded but the live check failed, so it was hidden again. Look at the check lines above; delete the `.failed-*` directory once understood. |
 | Upload hangs | VPN MTU, see prerequisites. |
+| GitHub release is still a draft after `==> published` | The script printed a WARNING that marking it failed; run `gh release edit vX.Y.Z --draft=false --latest`. |
 
 ## Where things live
 
 | Thing | Location |
 |---|---|
-| Build output | `packaging/build/release/<x.y.z>/` |
+| Build output / downloaded CI release | `packaging/build/release/<x.y.z>/` |
 | Pipeline script | `tools/release/release.sh` |
-| Gradle tasks | `packaging/build.gradle.kts` (`checkReleasePublishable`, `releaseWindowsX64`, `publishWindowsRelease`) |
+| CI workflow | `.github/workflows/release.yml` (`meta`, `windows`, `macos`, `release`, `latest-build`) |
+| Gradle tasks | `packaging/build.gradle.kts` (`checkReleasePublishable`, `releaseWindowsX64`; `publishWindowsRelease` only fails with guidance) |
 | Server URL baked into the app | `-PserverBaseUrl` → `app` resource `org/example/app/server.json` → `ServerEndpoints.kt` |
 | Updater endpoint in an install | `<install_dir>/updater.properties` |
 | Releases on the server | `share_web:/srv/task-protocoller/releases/<x.y.z>/` |

@@ -15,15 +15,16 @@ import kotlin.io.path.readText
 
 class BootstrapTest {
 
-    private class Recorder {
+    private class Recorder(onLaunch: (InstallLayout) -> Unit = {}) {
         val endpoints = mutableListOf<String>()
-        val launcher = FakeAppLauncher()
+        val launcher = FakeAppLauncher(onLaunch)
         var launcherBundle: MacBundle? = null
         val deps = BootstrapDeps(
             fetcherFor = { endpoint, _ -> endpoints += endpoint; VersionFetcher { VersionCheckResult.Unreachable } },
             downloaderFor = { FakeDownloader(succeeds = false) },
             launcherFor = { bundle, _ -> launcherBundle = bundle; launcher },
             bundleInstallerFor = { FakeBundleInstaller() },
+            progressFor = { _, _, _ -> UpdateProgress.NONE },
         )
     }
 
@@ -84,6 +85,25 @@ class BootstrapTest {
     }
 
     @Test
+    fun `a progress window that cannot even be created costs nothing but the window`(@TempDir root: Path) {
+        val install = Files.createDirectories(root.resolve("install"))
+        val launcher = FakeAppLauncher()
+        val deps = BootstrapDeps(
+            fetcherFor = { _, _ -> VersionFetcher { VersionCheckResult.Unreachable } },
+            downloaderFor = { FakeDownloader(succeeds = false) },
+            launcherFor = { _, _ -> launcher },
+            bundleInstallerFor = { FakeBundleInstaller() },
+            progressFor = { _, _, _ -> throw IllegalStateException("simulated") },
+        )
+
+        val code = Bootstrap.run(arrayOf("--install-dir=$install", "--endpoint=http://x"), null, root.resolve("home"), "Linux", "/opt/recita/recita", deps)
+
+        assertEquals(0, code)
+        assertEquals(1, launcher.launchCount)
+        assertTrue(install.resolve("updater.log").readText().contains("Cannot set up the progress window"))
+    }
+
+    @Test
     fun `non-bundle mode is unchanged`(@TempDir root: Path) {
         val install = Files.createDirectories(root.resolve("install"))
         Files.writeString(install.resolve("updater.properties"), "endpoint=http://from-install-dir\n")
@@ -132,6 +152,113 @@ class BootstrapTest {
 
         assertEquals(1, Bootstrap.run(emptyArray(), bundle, home, mac, null, r.deps))
         assertEquals(0, r.launcher.launchCount)
+    }
+
+    // -- updater lock --------------------------------------------------------------------------
+
+    private fun holdLock(dir: Path): UpdaterLock =
+        assertInstanceOf(LockResult.Held::class.java, UpdaterLock.tryAcquire(InstallLayout(dir).lockFile)).lock
+
+    private fun canLock(dir: Path): Boolean =
+        when (val r = UpdaterLock.tryAcquire(InstallLayout(dir).lockFile)) {
+            is LockResult.Held -> { r.lock.release(); true }
+            else -> false
+        }
+
+    @Test
+    fun `when another updater holds the lock it exits 0 and launches nothing`(@TempDir root: Path) {
+        val install = Files.createDirectories(root.resolve("install"))
+        Files.writeString(install.resolve("updater.properties"), "endpoint=http://from-install-dir\n")
+        Files.createDirectories(install.resolve("app.backup")) // would be deleted as stale by recovery
+        val held = holdLock(install)
+        val r = Recorder()
+        try {
+            val code = Bootstrap.run(arrayOf("--install-dir=$install"), null, root.resolve("home"), "Linux", null, r.deps)
+
+            assertEquals(0, code)
+            assertEquals(0, r.launcher.launchCount, "the lock holder does the one launch")
+            assertTrue(r.endpoints.isEmpty(), "no version check")
+            assertTrue(Files.exists(install.resolve("app.backup")), "no recovery ran")
+            assertTrue(
+                install.resolve("updater.log").readText()
+                    .contains("Another Recita updater is running for $install; exiting without launching"),
+            )
+        } finally {
+            held.release()
+        }
+        assertTrue(canLock(install), "the losing run left no lock behind")
+    }
+
+    @Test
+    fun `in bundle mode a held lock means no seeding and no launch`(@TempDir root: Path) {
+        val bundle = bundleWithSeed(root)
+        val home = root.resolve("home")
+        val support = Files.createDirectories(MacBundle.supportDir(home))
+        val held = holdLock(support)
+        val r = Recorder()
+        try {
+            assertEquals(0, Bootstrap.run(emptyArray(), bundle, home, mac, null, r.deps))
+        } finally {
+            held.release()
+        }
+        assertEquals(0, r.launcher.launchCount)
+        assertFalse(Files.exists(support.resolve("app")), "no seeding ran")
+    }
+
+    @Test
+    fun `after a bundle swap the lock is not consulted`(@TempDir root: Path) {
+        val bundle = bundleWithSeed(root)
+        val home = root.resolve("home")
+        val support = Files.createDirectories(MacBundle.supportDir(home))
+        val held = holdLock(support)
+        val r = Recorder()
+        try {
+            assertEquals(0, Bootstrap.run(arrayOf(UpdaterConfig.POST_BUNDLE_SWAP_ARG), bundle, home, mac, null, r.deps))
+            assertEquals(1, r.launcher.launchCount)
+        } finally {
+            held.release()
+        }
+    }
+
+    @Test
+    fun `outside bundle mode the lock is held through the launch and released after the run`(@TempDir root: Path) {
+        val install = Files.createDirectories(root.resolve("install"))
+        var lockedAtLaunch: Boolean? = null
+        val r = Recorder(onLaunch = { lockedAtLaunch = !canLock(install) })
+
+        assertEquals(0, Bootstrap.run(arrayOf("--install-dir=$install"), null, root.resolve("home"), "Linux", null, r.deps))
+
+        assertEquals(1, r.launcher.launchCount)
+        assertEquals(true, lockedAtLaunch, "a second updater started meanwhile must not run")
+        assertTrue(canLock(install), "released when the run returns")
+        assertTrue(Files.isRegularFile(InstallLayout(install).lockFile), "the lock file is kept")
+    }
+
+    @Test
+    fun `in bundle mode the lock is released before the hand-off`(@TempDir root: Path) {
+        val bundle = bundleWithSeed(root)
+        val home = root.resolve("home")
+        val support = MacBundle.supportDir(home)
+        var lockedAtLaunch: Boolean? = null
+        val r = Recorder(onLaunch = { lockedAtLaunch = !canLock(support) })
+
+        assertEquals(0, Bootstrap.run(emptyArray(), bundle, home, mac, null, r.deps))
+
+        assertEquals(1, r.launcher.launchCount)
+        assertEquals(false, lockedAtLaunch, "execv keeps fcntl locks: the app must not inherit it")
+        assertTrue(canLock(support))
+    }
+
+    @Test
+    fun `a lock that cannot be examined is warned about and the run proceeds`(@TempDir root: Path) {
+        val install = Files.createDirectories(root.resolve("install"))
+        Files.createDirectories(InstallLayout(install).lockFile) // a directory where the file belongs
+        val r = Recorder()
+
+        assertEquals(0, Bootstrap.run(arrayOf("--install-dir=$install"), null, root.resolve("home"), "Linux", null, r.deps))
+
+        assertEquals(1, r.launcher.launchCount)
+        assertTrue(install.resolve("updater.log").readText().contains("Cannot take the updater lock"))
     }
 
     @Test

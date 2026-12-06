@@ -98,6 +98,19 @@ regex matched inside `filename="…"`, so the `zip` part was filed under the ZIP
 never showed it (curl quotes the name), which is why only the app hit it. A `400` from the upload
 endpoint now lists the part names it did receive, in the response and in the request log.
 
+## Download fault injection (dev only)
+
+Two flags, both off by default, for exercising the updater's progress window and download
+timeouts against release artifacts (`GET /api/version/download/<version>/<artifact>`):
+
+```bash
+python3 server.py --download-kbps 500            # throttle artifact downloads to ~500 KiB/s
+python3 server.py --stall-after-bytes 1000000    # send 1 MB of an artifact, then hang without closing
+```
+
+The two combine (throttled, then stalls). The stall keeps the connection open and silent, which is
+what the updater's 30 s stall timeout must end. Never enable them on the deployed service.
+
 ## App side
 
 `KtorConfigApi` and `KtorUploadApi` default their `baseUrl` to `http://192.168.122.183:10001/api`,
@@ -112,9 +125,14 @@ publishing needs no restart (unlike `deploy.sh`, which replaces `server.py` itse
 
 ```bash
 ./gradlew -PappVersion=1.0.1 :packaging:releaseLinuxX64
-tools/release/publish.sh 1.0.1
-curl -s http://192.168.122.183:10001/api/version/latest
+SSH_HOST=root@<mock-host> SSH_PORT=<port> tools/release/publish.sh 1.0.1
+curl -s http://<mock-host>:10001/api/version/latest
 ```
+
+Since 2026-12-05 `publish.sh` refuses `192.168.122.183` / `share_web`: that container is production
+(every clinic updates from it), and only GitHub master releases built by CI reach it, through
+`tools/release/release.sh <x.y.z> --from-github` ([`docs/dev/releasing.md`](../../docs/dev/releasing.md)).
+Point `SSH_HOST` (and `SSH_PORT`) at another mock server.
 
 `latest` is the numeric maximum of the `x.y.z` directory names under `data/releases/`, matching
 `AppVersion.compareTo` in `:shared` — so `1.0.10` outranks `1.0.9`, which neither string sorting
