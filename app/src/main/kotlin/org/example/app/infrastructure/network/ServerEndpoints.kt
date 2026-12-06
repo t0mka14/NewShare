@@ -7,7 +7,7 @@ import kotlinx.serialization.json.Json
 @Serializable
 internal data class ServerJson(val serverBaseUrl: String)
 
-private const val DEFAULT_SERVER_BASE_URL = "http://192.168.122.183:10001"
+private const val DEFAULT_SERVER_BASE_URL = "https://malenia.feld.cvut.cz/koubic"
 
 /** The build's `serverBaseUrl` (no `/api`, no trailing slash), from the generated resource. */
 internal val SERVER_BASE_URL: String = run {
@@ -25,9 +25,9 @@ internal val SERVER_BASE_URL: String = run {
  * row 1) and the upload `POST /api/upload`. Without the prefix the proxy answers with the
  * frontend's HTML and a 200.
  *
- * `serverBaseUrl` is fixed at build time (`-PserverBaseUrl`, default the test container, see
+ * `serverBaseUrl` is fixed at build time (`-PserverBaseUrl`, default malenia, see
  * `gradle.properties`) and read once from the `server.json` resource; a missing or malformed
- * resource falls back to `http://192.168.122.183:10001`. Not a `const`, so it cannot be used in
+ * resource falls back to `https://malenia.feld.cvut.cz/koubic`. Not a `const`, so it cannot be used in
  * annotations.
  */
 val WEB_SERVER_BASE_URL: String = "$SERVER_BASE_URL/api"

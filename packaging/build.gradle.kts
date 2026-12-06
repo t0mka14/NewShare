@@ -178,7 +178,7 @@ val updateEndpoint: Provider<String> = providers.gradleProperty("updateEndpoint"
             "serverBaseUrl must start with http:// or https://, got \"$url\""
         }
         "$url/api/version/latest"
-    }.orElse("http://192.168.122.183:10001/api/version/latest")
+    }.orElse("https://malenia.feld.cvut.cz/koubic/api/version/latest")
 )
 
 val generateUpdaterProperties = tasks.register("generateUpdaterProperties") {
@@ -1143,11 +1143,11 @@ val releaseScript: File = rootProject.file("tools/release/release.sh")
 
 /** The serverBaseUrl the app and updater are built with (same normalisation as :app). */
 val publishServerBaseUrl: String = providers.gradleProperty("serverBaseUrl")
-    .map { it.trim().trimEnd('/') }.orElse("http://192.168.122.183:10001").get()
+    .map { it.trim().trimEnd('/') }.orElse("https://malenia.feld.cvut.cz/koubic").get()
 
 /**
- * share_web is the server malenia serves to every clinic, so a build pointing anywhere else (the
- * gradle.properties default is the plain-HTTP test container) would cut real clients off from
+ * share_web is the server malenia serves to every clinic, so a build pointing anywhere else (such
+ * as the plain-HTTP test container) would cut real clients off from
  * their server after they update. Only an explicit -PallowTestPublish=true lets one through.
  */
 fun requirePublishableServer() {
