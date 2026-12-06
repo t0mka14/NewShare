@@ -26,9 +26,14 @@ remain a worklist (§5). See "Building a release" below for the two commands.
 
 Step-by-step manual for publishing a new version: [`releasing.md`](releasing.md).
 
+> **Since 2026-12-05** only GitHub releases tagged `v<x.y.z>` on `master` and built by CI are published to
+> share_web (`tools/release/release.sh <x.y.z> --from-github`). The Gradle tasks below only build;
+> `:packaging:publishWindowsRelease` fails with guidance, and `tools/release/publish.sh` refuses share_web
+> (it works against another mock server via `SSH_HOST`/`SSH_PORT`).
+
 ```bash
 ./gradlew -PappVersion=1.0.1 :packaging:releaseLinuxX64   # -> packaging/build/release/1.0.1/
-tools/release/publish.sh 1.0.1                            # -> the demo server, no restart needed
+SSH_HOST=root@<mock-host> SSH_PORT=<port> tools/release/publish.sh 1.0.1   # -> a mock server (not share_web), no restart needed
 ```
 
 On a **Windows** host the same release is built with the Windows task (jlink and native-image only

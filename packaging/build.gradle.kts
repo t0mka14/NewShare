@@ -1133,10 +1133,9 @@ val releaseWindowsX64 = tasks.register("releaseWindowsX64") {
 }
 
 // --------------------------------------------------------------------------------------
-// Publishing (docs/SPEC-release-pipeline.md): the build runs in Gradle, everything that talks to
-// the server stays in tools/release/release.sh, so the script still works on its own.
-//
-//   ./gradlew -PappVersion=1.0.1 -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic :packaging:publishWindowsRelease
+// Publishing (docs/dev/releasing.md): only GitHub releases tagged on master and built by CI reach
+// share_web, through `tools/release/release.sh <x.y.z> --from-github`. Gradle builds and checks; it
+// never uploads. publishWindowsRelease is kept only to say so.
 // --------------------------------------------------------------------------------------
 
 val releaseScript: File = rootProject.file("tools/release/release.sh")
@@ -1144,22 +1143,6 @@ val releaseScript: File = rootProject.file("tools/release/release.sh")
 /** The serverBaseUrl the app and updater are built with (same normalisation as :app). */
 val publishServerBaseUrl: String = providers.gradleProperty("serverBaseUrl")
     .map { it.trim().trimEnd('/') }.orElse("https://malenia.feld.cvut.cz/koubic").get()
-
-/**
- * share_web is the server malenia serves to every clinic, so a build pointing anywhere else (such
- * as the plain-HTTP test container) would cut real clients off from
- * their server after they update. Only an explicit -PallowTestPublish=true lets one through.
- */
-fun requirePublishableServer() {
-    val allowTest = providers.gradleProperty("allowTestPublish").map { it.toBoolean() }.getOrElse(false)
-    if (!publishServerBaseUrl.startsWith("https://") && !allowTest) {
-        throw GradleException(
-            "Refusing to publish a build for '$publishServerBaseUrl': releases on share_web reach every " +
-                "client. Pass -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic, or " +
-                "-PallowTestPublish=true for a deliberate test-container release."
-        )
-    }
-}
 
 /** Git Bash on Windows (not WSL's System32\bash.exe, which cannot see the Windows ssh config). */
 fun bashExecutable(): String {
@@ -1183,7 +1166,6 @@ fun Exec.runReleaseScript(vararg mode: String) {
 val checkReleasePublishable = tasks.register<Exec>("checkReleasePublishable") {
     group = "recita packaging"
     description = "Fails fast (before the build) when the version is already published or not newer than the live release."
-    doFirst { requirePublishableServer() }
     runReleaseScript("--check-only")
 }
 
@@ -1191,11 +1173,18 @@ val checkReleasePublishable = tasks.register<Exec>("checkReleasePublishable") {
 releaseWindowsX64.configure { mustRunAfter(checkReleasePublishable) }
 tasks.named("releaseChecksums") { mustRunAfter(checkReleasePublishable) }
 
-tasks.register<Exec>("publishWindowsRelease") {
+// share_web is the production container every clinic updates from, and only GitHub master releases
+// may reach it (tools/release/release.sh header). Fails before building anything.
+tasks.register("publishWindowsRelease") {
+    val version = releaseVersion   // read at configuration time (configuration-cache friendly)
     group = "recita packaging"
-    description = "Builds the Windows release and publishes it to share_web (tools/release/release.sh)."
-    dependsOn(checkReleasePublishable, releaseWindowsX64)
-    doFirst { requirePublishableServer() }
-    runReleaseScript("--no-build")
+    description = "Removed: production releases come only from GitHub master (see docs/dev/releasing.md)."
+    doFirst {
+        throw GradleException(
+            "Local builds are no longer published. Merge old_ui into master, tag v$version on master " +
+                "and push the tag; CI builds a draft release. Then run: tools/release/release.sh " +
+                "$version --from-github. To check a local build instead: " +
+                "tools/release/release.sh $version --dry-run"
+        )
+    }
 }
-requireHost("publishWindowsRelease", "Windows", hostIsWindows)

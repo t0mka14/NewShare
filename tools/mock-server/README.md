@@ -125,9 +125,14 @@ publishing needs no restart (unlike `deploy.sh`, which replaces `server.py` itse
 
 ```bash
 ./gradlew -PappVersion=1.0.1 :packaging:releaseLinuxX64
-tools/release/publish.sh 1.0.1
-curl -s http://192.168.122.183:10001/api/version/latest
+SSH_HOST=root@<mock-host> SSH_PORT=<port> tools/release/publish.sh 1.0.1
+curl -s http://<mock-host>:10001/api/version/latest
 ```
+
+Since 2026-12-05 `publish.sh` refuses `192.168.122.183` / `share_web`: that container is production
+(every clinic updates from it), and only GitHub master releases built by CI reach it, through
+`tools/release/release.sh <x.y.z> --from-github` ([`docs/dev/releasing.md`](../../docs/dev/releasing.md)).
+Point `SSH_HOST` (and `SSH_PORT`) at another mock server.
 
 `latest` is the numeric maximum of the `x.y.z` directory names under `data/releases/`, matching
 `AppVersion.compareTo` in `:shared` — so `1.0.10` outranks `1.0.9`, which neither string sorting

@@ -112,6 +112,15 @@ agents (integration-engineer for the backend, updater and pipeline), with review
 - MSI/installer, code signing, macOS/Linux release through this pipeline, an admin UI for releases,
   rollback/yank of a published release (manual delete of the directory for now), `trust proxy` behind malenia.
 
+> **Policy change (2026-12-05).** Publishing to share_web is no longer done from a local build.
+> Only a GitHub release tagged `v<x.y.z>` on `master` and built by CI may be published, with
+> `tools/release/release.sh <x.y.z> --from-github` (the release and every asset must come from
+> `github-actions[bot]`). Local builds can only be checked (`--dry-run`, `--check-only`,
+> `--verify-live`). Gradle `:packaging:publishWindowsRelease` now fails with guidance, and
+> `-PallowTestPublish` is gone; `tools/release/publish.sh` refuses share_web and works against another
+> mock server only. The `publishWindowsRelease` references below describe how the pipeline was built and
+> first used. Current flow: [`dev/releasing.md`](dev/releasing.md).
+
 ## Progress (2026-11-13)
 
 | # | Increment | State | Evidence |
@@ -128,7 +137,7 @@ Found and fixed on the way: `gradle.properties` pinned `releaseVersion=1.0.0`, w
 (a 1.0.1 build went out as release 1.0.0 on the test server and was removed). `releaseVersion` now
 follows `appVersion`, and `release.sh` refuses an app version newer than its release (`965df81`).
 
-Release command:
+Release command at the time (replaced 2026-12-05, see the note above):
 
     ./gradlew -PappVersion=<x.y.z> -PserverBaseUrl=https://malenia.feld.cvut.cz/koubic :packaging:publishWindowsRelease
 
