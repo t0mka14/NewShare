@@ -88,6 +88,7 @@ object TestTags {
         const val START_BUTTON = "task.startButton"
         const val STOP_BUTTON = "task.stopButton"
         const val REPEAT_BUTTON = "task.repeatButton"
+        const val REPEAT_HOLD_HINT = "task.repeatHoldHint"
         const val NEXT_BUTTON = "task.nextButton"
         const val SKIP_BUTTON = "task.skipButton"
         /** "Skip this task?" confirmation (F-022). */

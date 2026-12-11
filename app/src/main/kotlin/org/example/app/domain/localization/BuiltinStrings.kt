@@ -251,6 +251,7 @@ object BuiltinStrings {
         "task.prevLabel" to "Previous task",
         // Skip (F-022): its own secondary button, a confirmation, and a notice on the next task.
         "task.skipLabel" to "Skip task",
+        "task.repeatHoldHint" to "Hold to retry",
         "task.skipConfirm.title" to "Skip this task?",
         "task.skipConfirm.message" to "Nothing will be recorded for it, and it will be marked as skipped.",
         "task.skipConfirm.confirm" to "Skip",
@@ -501,6 +502,7 @@ object BuiltinStrings {
         "task.nextLabel" to "Další úloha",
         "task.prevLabel" to "Předchozí úloha",
         "task.skipLabel" to "Přeskočit úlohu",
+        "task.repeatHoldHint" to "Podržte pro opakování",
         "task.skipConfirm.title" to "Přeskočit tuto úlohu?",
         "task.skipConfirm.message" to "Nic se pro ni nenahraje a bude označena jako přeskočená.",
         "task.skipConfirm.confirm" to "Přeskočit",
