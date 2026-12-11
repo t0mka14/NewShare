@@ -28,6 +28,8 @@ import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Data
 import org.jetbrains.skia.ImageInfo
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -116,10 +118,12 @@ private fun DrawScope.drawPreserveAspect(image: ImageBitmap) {
  * mid-take), and cancelling the collecting coroutine does not wait for a native `readPixels` that
  * is already running. So the two exclude each other under [lock], and [closed] makes every decode
  * after the close a no-op that allocates nothing. Only one decoder ever runs, so the lock is
- * uncontended apart from that one race and is held for at most one decode.
+ * uncontended apart from that one race. It is fair: a decoder that is never starved of frames
+ * (a camera faster than the decode) re-takes an unfair monitor straight away, and [close] could
+ * then wait behind many decodes instead of at most one.
  */
 internal class VideoFrameHolder {
-    private val lock = Any()
+    private val lock = ReentrantLock(true)
     private var closed = false
     private var bitmaps: Array<Bitmap>? = null
     private var info: ImageInfo? = null
@@ -134,22 +138,26 @@ internal class VideoFrameHolder {
         private set
 
     /** Test seam: whether decode target bitmaps are currently allocated. */
-    internal val hasBitmaps: Boolean get() = synchronized(lock) { bitmaps != null }
+    internal val hasBitmaps: Boolean get() = lock.withLock { bitmaps != null }
 
     /** @return true when [current] changed and the surface should be redrawn. */
-    fun decode(jpeg: ByteArray?): Boolean = synchronized(lock) {
-        if (closed) return@synchronized false
+    fun decode(jpeg: ByteArray?): Boolean = lock.withLock {
+        if (closed) return@withLock false
         if (jpeg == null) {
             val had = current != null
             current = null
-            return@synchronized had
+            return@withLock had
         }
         try {
-            org.jetbrains.skia.Codec.makeFromData(Data.makeFromBytes(jpeg)).use { codec ->
-                val target = targetInfo(codec.imageInfo.width, codec.imageInfo.height)
-                val bitmap = bitmapFor(target)
-                codec.readPixels(bitmap)
-                current = bitmap.asComposeImageBitmap()
+            // Both are closed here, not left to Skia's cleaner: Data holds a native copy of the frame,
+            // and the cleaner only runs after a GC, which this loop barely triggers on its own.
+            Data.makeFromBytes(jpeg).use { data ->
+                org.jetbrains.skia.Codec.makeFromData(data).use { codec ->
+                    val target = targetInfo(codec.imageInfo.width, codec.imageInfo.height)
+                    val bitmap = bitmapFor(target)
+                    codec.readPixels(bitmap)
+                    current = bitmap.asComposeImageBitmap()
+                }
             }
             true
         } catch (e: Exception) {
@@ -160,7 +168,7 @@ internal class VideoFrameHolder {
     }
 
     /** May block the calling (UI) thread for at most the one decode in progress, which is a millisecond or so. */
-    fun close() = synchronized(lock) {
+    fun close() = lock.withLock {
         closed = true
         bitmaps?.forEach { it.close() }
         bitmaps = null
