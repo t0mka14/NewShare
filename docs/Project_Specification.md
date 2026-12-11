@@ -586,6 +586,13 @@ Failed      Start ✓   Stop ✗   Repeat ✗   Next ✗   (+ error dialog)
 
 (`Capturing` = an open take; the mic itself runs continuously.)
 
+**Repeat is a deliberate hold (§13 decision 70).** In `Stopped` the shared button reads "Retry
+task" and fires only once it has been held for 1 s while a darker fill sweeps it left to right;
+it fires the moment the fill completes, once per press. A 300 ms guard after entering `Stopped`
+ignores a press that begins inside it. A release before completion (or a plain click) shows a
+"Hold to retry" hint under the button for about 2 s and logs nothing. Keyboard Enter/Space/NumPadEnter
+follow the same rule. Start and Stop remain single clicks.
+
 Skip is its own outlined "Skip task" button, apart from the forward "Next task" button. Pressing
 it opens a "Skip this task?" confirmation (Skip / Cancel); only Skip logs `TASK_SKIPPED`. The
 next task screen shows a "Previous task skipped" notice.
@@ -1782,6 +1789,26 @@ Error taxonomy (normative, inlined from the old plan):
     - **Accepted gap:** on Windows and Linux `recita[.exe]` is not a release component, so existing
       installs keep their old updater (no window, no timeouts, no lock) until reinstalled. macOS
       gets all of it through bundle updates.
+70. **Hold-to-confirm "Retry task" (2026-12-10, §8.6).** START, STOP and "Retry task" share one
+    button that changes role in place, so a double-click on STOP landed on "Retry task" and
+    instantly rejected the take.
+    - **Hold 1000 ms**, a fixed constant in code (not configurable); fires the moment the fill
+      completes, while still held, once per press.
+    - **Fill:** a darker band sweeping left to right across the button, clipped to its shape. An
+      early release or plain click animates it back (about 200 ms) and fades in a "Hold to retry"
+      hint (`task.repeatHoldHint`) under the button for about 2 s, without changing the layout.
+    - **Keyboard** (Enter/Space/NumPadEnter on the focused button) follows the same hold rule; key
+      auto-repeat is ignored. A key hold ends (hint, no retry) if the button loses focus, since its
+      KeyUp would go elsewhere. A retry confirmed by a key hands focus on to STOP, as the single
+      shared button used to; entering `Stopped` does not keep focus, so a double Enter on STOP
+      cannot start a hold.
+    - **Robustness:** a hold belongs to the input that started it (a key release does not end a
+      mouse hold, and the other way round); only the primary mouse button presses; a hold ends
+      silently if the button is disabled mid-hold.
+    - **300 ms guard** after entering `Stopped`: a press that begins inside it is ignored entirely
+      (no fill even if held); the clinician must release and press again.
+    - Aborted holds are not logged; the timeline and its schema are unchanged. START and STOP
+      behave as before. UI-only: `TaskComponent.onRepeat` and the state machine are untouched.
 
 **Still open:**
 

@@ -4,6 +4,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.center
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import org.example.app.ui.TestTags
 import com.arkivanov.decompose.DefaultComponentContext
 import com.arkivanov.essenty.lifecycle.LifecycleRegistry
 import org.example.app.AppContainer
@@ -157,4 +162,17 @@ fun ScenarioApp(harness: ScenarioHarness) {
 fun ComposeUiTest.advanceBoth(clock: FakeClock, millis: Long) {
     mainClock.advanceTimeBy(millis)
     clock.advance(millis.milliseconds)
+}
+
+/**
+ * Confirms "Retry task" the way a clinician must (§13 decision 70): waits out the 300 ms guard
+ * after Stop, then holds the button for the full 1 s and lets go.
+ */
+@OptIn(ExperimentalTestApi::class)
+fun ComposeUiTest.holdRepeat(clock: FakeClock) {
+    advanceBoth(clock, 400)
+    onNodeWithTag(TestTags.Task.REPEAT_BUTTON).performTouchInput { down(center) }
+    advanceBoth(clock, 1100)
+    // Retry fires while still held and the button leaves composition, so lift the pointer from the root.
+    onRoot().performTouchInput { up() }
 }

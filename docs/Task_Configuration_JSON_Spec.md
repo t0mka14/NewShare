@@ -145,7 +145,7 @@ Fields common to all task types:
 | `nrepetition` | int | Number of repetitions; the task expands into this many **separate task instances** ("Rep 1" … "Rep N") in the protocol flow |
 
 Repetition semantics: with `canRepeat`, each task instance can be re-tried any number of
-times (each Repeat press rejects the current take and starts a new one). **Only the last
+times (each confirmed Repeat (held 1 s) rejects the current take and starts a new one). **Only the last
 take of each instance is cut out during processing**; earlier takes remain in the master
 recording and timeline as an audit trail. E.g. two repetitions tried three times each yield
 two exported clips.

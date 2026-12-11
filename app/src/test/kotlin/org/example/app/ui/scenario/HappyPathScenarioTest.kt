@@ -145,10 +145,10 @@ class HappyPathScenarioTest {
             onNodeWithTag(TestTags.Task.START_BUTTON).performClick() // take 1
             advanceBoth(harness.clock, 200)
             onNodeWithTag(TestTags.Task.STOP_BUTTON).performClick()
-            onNodeWithTag(TestTags.Task.REPEAT_BUTTON).performClick() // rejects take 1, starts take 2
+            holdRepeat(harness.clock) // rejects take 1, starts take 2
             advanceBoth(harness.clock, 200)
             onNodeWithTag(TestTags.Task.STOP_BUTTON).performClick()
-            onNodeWithTag(TestTags.Task.REPEAT_BUTTON).performClick() // rejects take 2, starts take 3
+            holdRepeat(harness.clock) // rejects take 2, starts take 3
             advanceBoth(harness.clock, 200)
             onNodeWithTag(TestTags.Task.STOP_BUTTON).performClick()
             onNodeWithTag(TestTags.Task.NEXT_BUTTON).performClick() // accepts take 3

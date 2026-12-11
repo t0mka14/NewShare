@@ -1,10 +1,14 @@
 package org.example.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,9 +58,12 @@ import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -570,9 +577,9 @@ private fun BottomButtonRow(component: TaskComponent, state: TaskComponent.State
 
         when (val content = state.content) {
             is TaskComponent.Content.Vocal ->
-                StartStateButton(component, content.screenState, state.buttons, localization)
+                StartStateButton(component, content.screenState, content.takeNumber, state.buttons, localization)
             is TaskComponent.Content.Video ->
-                StartStateButton(component, content.screenState, state.buttons, localization)
+                StartStateButton(component, content.screenState, content.takeNumber, state.buttons, localization)
             else -> Unit
         }
 
@@ -588,6 +595,7 @@ private fun BottomButtonRow(component: TaskComponent, state: TaskComponent.State
 private fun StartStateButton(
     component: TaskComponent,
     screenState: TaskScreenState,
+    takeNumber: Int,
     buttons: TaskButtonState,
     localization: UiLocalization,
 ) {
@@ -635,25 +643,85 @@ private fun StartStateButton(
         )
     }
 
-    Button(
-        onClick = visual.onClick,
-        enabled = visual.enabled,
-        modifier = Modifier.padding(top = 16.dp).testTag(visual.tag),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = visual.color,
-            contentColor = visual.contentColor,
-        ),
-        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                visual.icon,
-                contentDescription = "Start button",
-                modifier = Modifier.size(75.dp),
-            )
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(visual.text, style = actionButtonTextStyle())
+    val content: @Composable RowScope.() -> Unit = {
+        Icon(
+            visual.icon,
+            contentDescription = "Start button",
+            modifier = Modifier.size(75.dp),
+        )
+        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+            Text(visual.text, style = actionButtonTextStyle())
+        }
+    }
+
+    // A retry confirmed by a held key hands focus to the STOP button that replaces it, as the one
+    // shared button did before; Stop -> Retry deliberately drops focus (no double-Enter retry).
+    val stopFocus = remember { FocusRequester() }
+    var refocusStop by remember { mutableStateOf(false) }
+    LaunchedEffect(screenState, refocusStop) {
+        if (refocusStop && screenState is TaskScreenState.Capturing) {
+            refocusStop = false
+            stopFocus.requestFocus()
+        }
+    }
+
+    if (screenState is TaskScreenState.Stopped) {
+        // "Retry task" rejects the take, so it needs a deliberate hold (§8.6, §13 decision 70).
+        var hintTick by remember { mutableStateOf(0) }
+        var hintVisible by remember { mutableStateOf(false) }
+        LaunchedEffect(hintTick) {
+            if (hintTick > 0) {
+                hintVisible = true
+                delay(HINT_MILLIS.toLong())
+                hintVisible = false
             }
+        }
+        Box(modifier = Modifier.padding(top = 16.dp)) {
+            HoldToConfirmButton(
+                onConfirm = { byKey ->
+                    refocusStop = byKey
+                    visual.onClick()
+                },
+                onTooShort = { hintTick++ },
+                enabled = visual.enabled,
+                containerColor = visual.color,
+                contentColor = visual.contentColor,
+                guardKey = takeNumber,
+                modifier = Modifier.testTag(visual.tag),
+                content = { content() },
+            )
+            // Overlay under the button: the wrapper reports zero size, so the row never re-measures.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(Constraints(maxWidth = constraints.maxWidth.coerceAtLeast(0)))
+                        layout(0, 0) { placeable.place(-placeable.width / 2, 4.dp.roundToPx()) }
+                    },
+            ) {
+                AnimatedVisibility(visible = hintVisible, enter = fadeIn(), exit = fadeOut()) {
+                    Text(
+                        localization.resolve("task.repeatHoldHint"),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.testTag(TestTags.Task.REPEAT_HOLD_HINT),
+                    )
+                }
+            }
+        }
+    } else {
+        Button(
+            onClick = visual.onClick,
+            enabled = visual.enabled,
+            modifier = Modifier.padding(top = 16.dp).focusRequester(stopFocus).testTag(visual.tag),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = visual.color,
+                contentColor = visual.contentColor,
+            ),
+            elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, content = content)
         }
     }
 }
