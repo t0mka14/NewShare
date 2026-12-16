@@ -178,10 +178,10 @@ The window-targeting tools (`take_screenshot`, `get_semantic_tree`, `click`, `lo
 `window_id`; without it they act on the first registered window — the first `Window` /
 `singleWindowApplication` / `DialogWindow` composed at startup. `list_windows` gives the ids.
 
-**On Wayland:** `take_screenshot` is captured by the application itself, so it works even where
-external tools (`grim`, etc.) are blocked. The input tools go through the desktop's remote-input
-portal, so the first `click`/`type_text` raises a system "Allow Remote Interaction" dialog that
-has to be granted before the agent can drive the UI.
+**On Wayland:** `take_screenshot` goes through the desktop's screen-sharing portal and blocks the UI thread until it is answered.
+On KDE the capture can fail even after Share is pressed, so the dialog keeps coming back while every other tool times out (seen
+2026-12-16); stop the app to end it. `docs/testing/e2e/scripts/run-19/shot.sh` captures the app window without the portal.
+`get_semantic_tree`, `click` and `type_text` worked without any dialog.
 
 ## Known sharp edges
 

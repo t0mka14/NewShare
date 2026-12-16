@@ -1,7 +1,7 @@
 # Run 19 scripts (typed participant fields, desktop app, Linux or Windows)
 
 Python 3 + Playwright (Chromium) for the web side and the file checks; `mic.sh` for the Linux virtual microphone. The app itself is driven by the
-runner through the compose-hot-reload MCP (clicks, typing, screenshots), never by these scripts. Plan: `test-plan.md`, Run 19.
+runner through the compose-hot-reload MCP (clicks, typing), never by these scripts; `shot.sh <file.png>` takes its screenshots (Linux). Plan: `test-plan.md`, Run 19.
 Server: the local test container, `http://localhost:10001` (`E2E_BASE`). Never malenia.
 
 ## Set-up once

@@ -841,16 +841,16 @@ The rest of the plan was written for a Windows VM. For this run on Linux:
    (`mic.sh tone 220 60 &`) or a speech file (`mic.sh loop speech.wav &`); `mic.sh check` should show a mean above −40 dB. Whether the
    app really captures from it is checked in C4 (a clip with sound, `ffprobe`/`ffmpeg volumedetect` on the clip); a silent mic is not
    detected by the app (F-117). The mic is needed only for C4 and the second session of C6.
-5. **Screenshots.** App window: MCP `take_screenshot` with `save_to` in the run's `screenshots/`. If it returns a wrong or empty
-   picture on Wayland, use `spectacle -b -n -a -o <file>` (active window) and say so. Web pages: the scripts save them.
+5. **Screenshots.** App window: `scripts/run-19/shot.sh <file.png>`, which captures only the Recita window. **Never call the MCP
+   `take_screenshot` on KDE/Wayland:** it asks for screen sharing, the capture fails even after Share is pressed, the dialog comes
+   back, and the app is frozen meanwhile (2026-12-16). If it was called, stop the app. Web pages: the scripts save them.
 6. **Python.** A venv with Playwright and Chromium (README of the scripts), `. scripts/run-19/env.sh` from the repo root, one login:
    `E2E_PASSWORD=<§2> $PY $R19/login.py`. Fix `E2E_MMDD` once for the whole run (all names carry it).
 7. **MCP and a worktree.** The MCP server looks for the app in the checkout where Claude Code was started. When the app runs from
    another worktree, copy its PID file there after each start, and delete the copy when the app stops:
    `cp <worktree>/app/build/run/main/main.pid <main checkout>/app/build/run/main/main.pid`. `status` must then say `connected: true`.
-   The desktop must be **unlocked**: behind the lock screen the app draws nothing, and screenshots and clicks time out. The first click
-   may open an "Allow Remote Interaction" dialog, which the user has to accept.
-8. **App clicks** stay runner steps through the compose-hot-reload MCP (`click`, `type_text`, `get_semantic_tree`, `take_screenshot`).
+   Keep the desktop unlocked. `get_semantic_tree`, `click` and `type_text` need no permission dialog.
+8. **App clicks** stay runner steps through the compose-hot-reload MCP (`click`, `type_text`, `get_semantic_tree`).
    Use the semantic tree for the tags of the fields (`patientInfo` tags, field names as in the table below), and for values that
    screenshots show poorly. Window size 1000×820 as in §3.4.
 
