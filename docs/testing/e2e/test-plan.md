@@ -814,15 +814,18 @@ Precondition:
 The rest of the plan was written for a Windows VM. For this run on Linux:
 
 1. **Server URL: build for the test server.** The default in `gradle.properties` (`serverBaseUrl`) is **PRODUCTION**
-   (`https://malenia.feld.cvut.cz/koubic`). Every Gradle start of the app must say
-   `-PserverBaseUrl=http://localhost:10002`, for example
-   `./gradlew -PserverBaseUrl=http://localhost:10002 :app:hotRun --mainClass=org.example.app.MainKt --auto`
+   (`https://malenia.feld.cvut.cz/koubic`). Set the address in the environment and start **without `--auto`**:
+
+   ```bash
+   export ORG_GRADLE_PROJECT_serverBaseUrl=http://localhost:10002
+   ./gradlew :app:hotRun --mainClass=org.example.app.MainKt
+   ```
+
+   Don't use `-PserverBaseUrl` with `--auto`: hot reload then starts its own build without the flag, and the running app
+   switches to production (seen on 2026-12-16). After every start, **before a token is set**, check that
+   `find app/build -name server.json | xargs cat` shows only `localhost:10002`. If any line shows production, stop the app.
    Port 10002 is `$PY $R19/relay.py`, which forwards to the server on 10001. Keep it running in the background for all of part C;
    stopping it takes the server away from the app in C8. The scripts talk to 10001 directly.
-   (and the same flag when the MCP server starts Gradle). Check the baked value before every start:
-   `find app/build -name server.json | xargs cat` must show `localhost:10002`. Another Gradle run without the flag
-   (a test run, a hot-reload recompile started elsewhere) writes the production URL back; check again. If the app was built for
-   production, stop: it must not receive the clinic token.
 2. **A data dir of its own.** The app keeps everything in `<working directory>/data` (`DefaultAppDirectories`); under `hotRun`
    the working directory is the `app/` folder of the checkout that runs it. So run from the worktree
    (`.claude/worktrees/patient-field-types`), whose `app/data/` is new and separate from the user's own `app/data/` in the main
@@ -842,7 +845,12 @@ The rest of the plan was written for a Windows VM. For this run on Linux:
    picture on Wayland, use `spectacle -b -n -a -o <file>` (active window) and say so. Web pages: the scripts save them.
 6. **Python.** A venv with Playwright and Chromium (README of the scripts), `. scripts/run-19/env.sh` from the repo root, one login:
    `E2E_PASSWORD=<§2> $PY $R19/login.py`. Fix `E2E_MMDD` once for the whole run (all names carry it).
-7. **App clicks** stay runner steps through the compose-hot-reload MCP (`click`, `type_text`, `get_semantic_tree`, `take_screenshot`).
+7. **MCP and a worktree.** The MCP server looks for the app in the checkout where Claude Code was started. When the app runs from
+   another worktree, copy its PID file there after each start, and delete the copy when the app stops:
+   `cp <worktree>/app/build/run/main/main.pid <main checkout>/app/build/run/main/main.pid`. `status` must then say `connected: true`.
+   The desktop must be **unlocked**: behind the lock screen the app draws nothing, and screenshots and clicks time out. The first click
+   may open an "Allow Remote Interaction" dialog, which the user has to accept.
+8. **App clicks** stay runner steps through the compose-hot-reload MCP (`click`, `type_text`, `get_semantic_tree`, `take_screenshot`).
    Use the semantic tree for the tags of the fields (`patientInfo` tags, field names as in the table below), and for values that
    screenshots show poorly. Window size 1000×820 as in §3.4.
 
@@ -900,7 +908,7 @@ Clinics update at different times, so a build without the feature must stay usab
 Set-up (once, app stopped; this is a second app, so stop the C build first: the two share no data but would share the screen and the microphone):
 
 1. `git worktree add ../recita-v1.0.6 v1.0.6` (outside this worktree; the tag exists). Do not change files in it.
-2. In it: `./gradlew -PserverBaseUrl=http://localhost:10001 :app:hotRun --mainClass=org.example.app.MainKt --auto` (no relay needed, so port 10001 here; check `server.json` the same way). Its `app/data/` is its own.
+2. In it: `ORG_GRADLE_PROJECT_serverBaseUrl=http://localhost:10001 ./gradlew :app:hotRun --mainClass=org.example.app.MainKt` (no relay needed, so port 10001 here; check `server.json` the same way). Its `app/data/` is its own.
 3. `set_site_token.py --data-dir ../recita-v1.0.6/app/data` with the run's clinic. Note the version in the window title in the report.
 4. The protocol is the one of part C **as it was left after C7**; Handedness is still `left`/`right`, so the D inputs below stay valid. Weight 30.5 to 250 is not enforced by this build.
 

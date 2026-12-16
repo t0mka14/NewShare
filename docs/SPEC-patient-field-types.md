@@ -40,7 +40,7 @@ Approved 2026-12-16.
 - **Malformed settings** (for example `options` is not a list): also fall back to text with a warning, as `showIf` does. The brief doesn't cover this case.
 
 ## Test server (answered 2026-12-16)
-Run 19 uses the local web container at `http://localhost:10001`. Build or run the app with `-PserverBaseUrl=http://localhost:10001`; the default in `gradle.properties` is production.
+Run 19 uses the local web container at `http://localhost:10001`. The default address in `gradle.properties` is production; run 19 in `docs/testing/e2e/test-plan.md` says how to build the app for the local server safely.
 
 ## Risks
 - The suite's window and screenshot helpers are PowerShell. The new scripts will be Python so they work on both systems, but a run on Linux also needs a virtual microphone and may need other small adjustments.
