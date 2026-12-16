@@ -72,6 +72,9 @@ object TestTags {
         /** Clears the answer of an optional date field; shown only while it has one. */
         fun fieldClear(fieldName: String) = "patientInfo.fieldClear.$fieldName"
 
+        /** Opens the calendar of a date field, as a click on the field itself does. */
+        fun fieldCalendar(fieldName: String) = "patientInfo.fieldCalendar.$fieldName"
+
         /** The calendar dialog of a date field; only one can be open. */
         const val DATE_DIALOG = "patientInfo.dateDialog"
         const val DATE_CONFIRM_BUTTON = "patientInfo.dateDialog.confirmButton"

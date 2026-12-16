@@ -122,6 +122,7 @@ internal fun PatientFieldInput(
             onValueChange = { component.onFieldChanged(field.name, it) },
             onClear = if (field.required) null else ({ component.onFieldCleared(field.name) }),
             clearTag = TestTags.PatientInfo.fieldClear(field.name),
+            calendarTag = TestTags.PatientInfo.fieldCalendar(field.name),
             label = label,
             isError = isError,
             localization = localization,

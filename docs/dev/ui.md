@@ -152,7 +152,7 @@ in one place).
 - **Option labels** are `localization.resolvePlain(option.labelKey)`; option tags use the stored
   `value`, never the label.
 - **Test tags:** `field(name)` (the control, or the group of radios/checkboxes),
-  `fieldOption(name, value)`, `fieldError(name)`, `fieldClear(name)` (only while an optional date
+  `fieldOption(name, value)`, `fieldError(name)`, `fieldCalendar(name)` (opens the calendar), `fieldClear(name)` (only while an optional date
   has an answer), and `DATE_DIALOG`, `DATE_CONFIRM_BUTTON`, `DATE_CANCEL_BUTTON`.
 - **Error texts** are `patientInfo.error.*` (`notANumber`, `notAWholeNumber`, `outOfRange`,
   `belowMin`, `aboveMax`, `date`), English and Czech; the range ones take `{min}` and `{max}`.

@@ -235,6 +235,7 @@ object BuiltinStrings {
         // Label of a choice field's dropdown before anything is selected.
         "patientInfo.chooseOption" to "Choose…",
         "patientInfo.clearDate" to "Clear date",
+        "patientInfo.openCalendar" to "Open calendar",
 
         // Option labels of the identifier catalogue's choice fields (config alignment row 7a; the
         // web sends no options). Stored values are the raw options; see PatientFieldCatalogue.
@@ -501,6 +502,7 @@ object BuiltinStrings {
         "patientInfo.error.summary" to "Zkontrolujte prosím zvýrazněná pole.",
         "patientInfo.chooseOption" to "Vyberte…",
         "patientInfo.clearDate" to "Vymazat datum",
+        "patientInfo.openCalendar" to "Otevřít kalendář",
 
         "patientField.sex.male" to "Muž",
         "patientField.sex.female" to "Žena",

@@ -4,7 +4,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DateRange
@@ -53,6 +52,7 @@ internal fun DateField(
     onValueChange: (String) -> Unit,
     onClear: (() -> Unit)?,
     clearTag: String,
+    calendarTag: String,
     label: AnnotatedString,
     isError: Boolean,
     localization: UiLocalization,
@@ -78,14 +78,17 @@ internal fun DateField(
                         Icon(Icons.Filled.Clear, contentDescription = localization.resolvePlain("patientInfo.clearDate"))
                     }
                 }
-                Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(48.dp).padding(12.dp))
+                // Assistive tools can open the dialog only here: their click on the field merely focuses it.
+                IconButton(onClick = { dialogOpen = true }, modifier = Modifier.testTag(calendarTag)) {
+                    Icon(Icons.Filled.DateRange, contentDescription = localization.resolvePlain("patientInfo.openCalendar"))
+                }
             }
         },
         isError = isError,
         singleLine = true,
         interactionSource = interactionSource,
         modifier = modifier.onFocusChanged { fieldFocused = it.isFocused }.onPreviewKeyEvent { event ->
-            // The clear button inside the field has these keys for itself.
+            // The buttons inside the field have these keys for themselves.
             val opens = fieldFocused &&
                 (event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar)
             if (opens && event.type == KeyEventType.KeyUp) dialogOpen = true

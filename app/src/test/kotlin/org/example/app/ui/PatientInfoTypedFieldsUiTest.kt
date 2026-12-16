@@ -471,6 +471,17 @@ class PatientInfoTypedFieldsUiTest {
     }
 
     @Test
+    fun `the calendar button is labelled in the app language and opens the dialog for assistive tools`() {
+        for ((language, label) in listOf("en" to "Open calendar", "cs" to "Otevřít kalendář")) runComposeUiTest {
+            showForm(listOf(sampleField("diagnosis_date")), language = language)
+            onNodeWithTag(PatientInfo.fieldCalendar("diagnosis_date")).assertContentDescriptionEquals(label)
+                .performSemanticsAction(SemanticsActions.OnClick)
+            waitForIdle()
+            onNodeWithTag(PatientInfo.DATE_DIALOG).assertExists()
+        }
+    }
+
+    @Test
     fun `Enter and Space on the clear button clear the date instead of opening the dialog`() {
         for (key in listOf(Key.Enter, Key.Spacebar)) runComposeUiTest {
             val form = showForm(listOf(sampleField("diagnosis_date")))
