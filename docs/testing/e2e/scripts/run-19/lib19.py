@@ -6,7 +6,7 @@ from state import mmdd, context, update_context, master_token, read_json
 
 def names():
     m = mmdd()
-    return dict(study="E2E %s Field types study" % m, clinic="E2E %s Clinic A" % m, protocol="E2E %s Field types" % m, code_prefix="E2E%s-FT" % m)
+    return dict(study="E2E %s Field types study" % m, clinic="E2E %s Clinic A" % m, protocol="E2E %s Field types" % m, plain="E2E %s Plain fields" % m, code_prefix="E2E%s-FT" % m)
 
 # What the editor gets (the order is the order of the form). `options`: (label, code typed by the script or None = leave the suggested code).
 TEMPLATE = "${field.patient_code}_${field.handedness}_${field.updrs}_${field.diagnosis_date}_${taskIndex}_${task.subtype}_Rep${repetition}"

@@ -1,0 +1,97 @@
+> Task :app:cleanMainHotClasses
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:convertXmlValueResourcesForMain NO-SOURCE
+> Task :app:copyNonXmlValueResourcesForMain NO-SOURCE
+> Task :app:prepareComposeResourcesTaskForMain NO-SOURCE
+> Task :app:generateResourceAccessorsForMain SKIPPED
+> Task :app:generateActualResourceCollectorsForMain SKIPPED
+> Task :app:generateComposeResClass SKIPPED
+> Task :shared:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :shared:compileKotlin UP-TO-DATE
+> Task :shared:compileJava NO-SOURCE
+> Task :shared:processResources NO-SOURCE
+> Task :shared:classes UP-TO-DATE
+> Task :shared:jar UP-TO-DATE
+> Task :app:compileKotlin UP-TO-DATE
+> Task :app:compileJava NO-SOURCE
+> Task :app:assembleMainResources UP-TO-DATE
+> Task :app:generateAppVersionJson UP-TO-DATE
+> Task :app:generateServerJson UP-TO-DATE
+> Task :app:processResources UP-TO-DATE
+> Task :app:classes UP-TO-DATE
+> Task :app:hotSnapshotMain
+> Task :app:syncMainStartupClasses UP-TO-DATE
+> Task :app:syncMainStartupLibs UP-TO-DATE
+> Task :app:hotRunArgfile UP-TO-DATE
+> Task :app:unpackVideoNatives UP-TO-DATE
+
+> Task :app:hotRun
+  ________________________________________________________________________________________________
+| 
+| Compose Hot Reload (1.2.0)
+| Running 'org.example.app.MainKt'
+| JetBrains Runtime: /home/tomas/.gradle/jdks/jetbrains_s_r_o_-25-amd64-linux.2/bin/java
+| ________________________________________________________________________________________________
+| Explicit Reload Mode:
+| Use `./gradlew reload` to hot reload the application
+| Use `./gradlew :app:hotReloadMain` to hot reload the application (alternative)
+| Use `./gradlew :app:hotRun --auto` to automatically reload the application on source changes
+| ________________________________________________________________________________________________
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.jetbrains.skiko.Library in an unnamed module (file:/home/tomas/.gradle/caches/modules-2/files-2.1/org.jetbrains.skiko/skiko-awt/0.9.37.4/fc7470cca1041a52b182a921205c5c224e7709ad/skiko-awt-0.9.37.4.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+04:00:44.291 [AWT-EventQueue-0] INFO  o.e.a.i.network.KtorConfigApi - config fetch: HTTP 200
+04:00:44.342 [DefaultDispatcher-worker-3] INFO  o.e.a.i.network.KtorDeviceCheckinApi - device check-in: HTTP 200
+04:00:44.371 [AWT-EventQueue-0] INFO  o.e.a.d.upload.DeviceCheckinUseCase - device check-in: ok
+04:00:44.477 [AWT-EventQueue-0] INFO  o.e.a.d.c.RefreshConfigurationUseCase - config refresh: applied configVersion=2026-12-16.104022 site=E2E 1216 Clinic A
+04:00:44.480 [DefaultDispatcher-worker-3] INFO  o.e.a.d.logs.SendDeviceLogsUseCase - device logs: 0 sent, 0 unsendable, 0 retry later, 0 file failed, 0 already done, 0 unreadable, 0 not settled
+04:03:54.794 [DefaultDispatcher-worker-3] INFO  o.e.a.i.a.JvmContinuousSessionRecorder - capture format chosen: CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:03:54.805 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - microphone opened: 'alsa_playback.java [default]' (alsa_playback.java [default]|ALSA (http://www.alsa-project.org)|7.3.8-1-cachyos) gain=null format=CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:03:54.813 [AWT-EventQueue-0] INFO  o.e.a.d.session.StartSessionUseCase - session created session=fedf88a79bd24f689219353eb7ef564a tasks=1
+04:04:20.990 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - take started session=fedf88a79bd24f689219353eb7ef564a task=1/1 VocalTask rep=1 take=1
+04:04:29.134 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - take stopped session=fedf88a79bd24f689219353eb7ef564a task=1/1 VocalTask rep=1 take=1
+04:04:33.110 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - session finished session=fedf88a79bd24f689219353eb7ef564a tasks=1
+04:04:33.119 [DefaultDispatcher-worker-8] INFO  o.e.a.d.s.ProcessSessionUseCase - processing started (session fedf88a79bd24f689219353eb7ef564a)
+04:04:33.166 [DefaultDispatcher-worker-8] INFO  o.e.a.d.s.ProcessSessionUseCase - processing done: 1 clips (session fedf88a79bd24f689219353eb7ef564a)
+04:04:47.735 [DefaultDispatcher-worker-5] INFO  o.e.a.i.network.KtorUploadApi - upload ok for session=fedf88a79bd24f689219353eb7ef564a: HTTP 200
+04:04:47.746 [DefaultDispatcher-worker-5] INFO  o.e.a.d.upload.UploadSessionUseCase - upload attempt: session=fedf88a79bd24f689219353eb7ef564a attempt=1 outcome=Success
+04:04:47.748 [AWT-EventQueue-0] INFO  o.e.app.navigation.UploadComponent - upload batch: 1 session(s), 1 ok, 0 failed
+04:04:47.749 [DefaultDispatcher-worker-5] INFO  o.e.a.d.logs.SendDeviceLogsUseCase - device logs: 0 sent, 0 unsendable, 0 retry later, 0 file failed, 0 already done, 0 unreadable, 0 not settled
+04:04:47.757 [DefaultDispatcher-worker-9] INFO  o.e.a.i.network.KtorDeviceCheckinApi - device check-in: HTTP 200
+04:04:47.759 [AWT-EventQueue-0] INFO  o.e.a.d.upload.DeviceCheckinUseCase - device check-in: ok
+04:06:53.738 [DefaultDispatcher-worker-9] INFO  o.e.a.i.a.JvmContinuousSessionRecorder - capture format chosen: CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:06:53.739 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - microphone opened: 'alsa_playback.java [default]' (alsa_playback.java [default]|ALSA (http://www.alsa-project.org)|7.3.8-1-cachyos) gain=null format=CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:06:53.744 [AWT-EventQueue-0] INFO  o.e.a.d.session.StartSessionUseCase - session created session=93fd4aa11da4436db8069d497a2452ed tasks=1
+04:06:57.137 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - take started session=93fd4aa11da4436db8069d497a2452ed task=1/1 VocalTask rep=1 take=1
+04:07:07.786 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - take stopped session=93fd4aa11da4436db8069d497a2452ed task=1/1 VocalTask rep=1 take=1
+04:07:07.902 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - session finished session=93fd4aa11da4436db8069d497a2452ed tasks=1
+04:07:07.908 [DefaultDispatcher-worker-1] INFO  o.e.a.d.s.ProcessSessionUseCase - processing started (session 93fd4aa11da4436db8069d497a2452ed)
+04:07:07.953 [DefaultDispatcher-worker-1] INFO  o.e.a.d.s.ProcessSessionUseCase - processing done: 1 clips (session 93fd4aa11da4436db8069d497a2452ed)
+04:07:20.930 [DefaultDispatcher-worker-8] INFO  o.e.a.i.network.KtorUploadApi - upload ok for session=93fd4aa11da4436db8069d497a2452ed: HTTP 200
+04:07:20.931 [DefaultDispatcher-worker-8] INFO  o.e.a.d.upload.UploadSessionUseCase - upload attempt: session=93fd4aa11da4436db8069d497a2452ed attempt=1 outcome=Success
+04:07:20.934 [AWT-EventQueue-0] INFO  o.e.app.navigation.UploadComponent - upload batch: 1 session(s), 1 ok, 0 failed
+04:07:20.934 [DefaultDispatcher-worker-6] INFO  o.e.a.d.logs.SendDeviceLogsUseCase - device logs: 0 sent, 0 unsendable, 0 retry later, 0 file failed, 0 already done, 0 unreadable, 0 not settled
+04:07:20.941 [DefaultDispatcher-worker-8] INFO  o.e.a.i.network.KtorDeviceCheckinApi - device check-in: HTTP 200
+04:07:20.945 [AWT-EventQueue-0] INFO  o.e.a.d.upload.DeviceCheckinUseCase - device check-in: ok
+04:07:52.801 [DefaultDispatcher-worker-8] INFO  o.e.a.i.video.FfmpegDeviceEnumerator - camera enumeration is not supported on LINUX
+04:07:56.959 [AWT-EventQueue-0] INFO  o.e.a.i.network.KtorConfigApi - config fetch: HTTP 200
+04:07:56.969 [DefaultDispatcher-worker-3] INFO  o.e.a.i.network.KtorDeviceCheckinApi - device check-in: HTTP 200
+04:07:56.970 [AWT-EventQueue-0] INFO  o.e.a.d.upload.DeviceCheckinUseCase - device check-in: ok
+04:07:56.973 [AWT-EventQueue-0] INFO  o.e.a.d.c.RefreshConfigurationUseCase - config refresh: applied configVersion=2026-12-16.120746 site=E2E 1216 Clinic A
+04:07:56.973 [DefaultDispatcher-worker-3] INFO  o.e.a.d.logs.SendDeviceLogsUseCase - device logs: 0 sent, 0 unsendable, 0 retry later, 0 file failed, 0 already done, 0 unreadable, 0 not settled
+04:08:12.617 [DefaultDispatcher-worker-3] INFO  o.e.a.i.a.JvmContinuousSessionRecorder - capture format chosen: CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:08:12.619 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - microphone opened: 'alsa_playback.java [default]' (alsa_playback.java [default]|ALSA (http://www.alsa-project.org)|7.3.8-1-cachyos) gain=null format=CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:08:12.628 [AWT-EventQueue-0] INFO  o.e.a.d.session.StartSessionUseCase - session created session=51d0931f0d984e7c909b719cea0dc12c tasks=1
+04:08:19.982 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - take started session=51d0931f0d984e7c909b719cea0dc12c task=1/1 VocalTask rep=1 take=1
+04:08:28.108 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - take stopped session=51d0931f0d984e7c909b719cea0dc12c task=1/1 VocalTask rep=1 take=1
+04:08:28.199 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - session finished session=51d0931f0d984e7c909b719cea0dc12c tasks=1
+04:08:28.205 [DefaultDispatcher-worker-2] INFO  o.e.a.d.s.ProcessSessionUseCase - processing started (session 51d0931f0d984e7c909b719cea0dc12c)
+04:08:28.232 [DefaultDispatcher-worker-2] INFO  o.e.a.d.s.ProcessSessionUseCase - processing done: 1 clips (session 51d0931f0d984e7c909b719cea0dc12c)
+04:08:51.337 [DefaultDispatcher-worker-2] INFO  o.e.a.i.video.FfmpegDeviceEnumerator - camera enumeration is not supported on LINUX
+04:08:53.416 [AWT-EventQueue-0] INFO  o.e.a.i.network.KtorConfigApi - config fetch: HTTP 200
+04:08:53.425 [DefaultDispatcher-worker-14] INFO  o.e.a.i.network.KtorDeviceCheckinApi - device check-in: HTTP 200
+04:08:53.428 [AWT-EventQueue-0] INFO  o.e.a.d.upload.DeviceCheckinUseCase - device check-in: ok
+04:08:53.430 [AWT-EventQueue-0] INFO  o.e.a.d.c.RefreshConfigurationUseCase - config refresh: applied configVersion=2026-12-16.120843 site=E2E 1216 Clinic A
+04:08:53.430 [DefaultDispatcher-worker-9] INFO  o.e.a.d.logs.SendDeviceLogsUseCase - device logs: 0 sent, 0 unsendable, 0 retry later, 0 file failed, 0 already done, 0 unreadable, 0 not settled

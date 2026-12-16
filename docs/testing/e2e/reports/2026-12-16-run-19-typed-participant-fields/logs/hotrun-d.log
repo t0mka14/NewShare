@@ -1,0 +1,84 @@
+> Task :app:cleanMainHotClasses
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:convertXmlValueResourcesForMain NO-SOURCE
+> Task :app:copyNonXmlValueResourcesForMain NO-SOURCE
+> Task :app:prepareComposeResourcesTaskForMain NO-SOURCE
+> Task :app:generateResourceAccessorsForMain SKIPPED
+> Task :app:generateActualResourceCollectorsForMain SKIPPED
+> Task :app:generateComposeResClass SKIPPED
+> Task :shared:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :shared:processResources NO-SOURCE
+> Task :app:assembleMainResources
+> Task :app:generateAppVersionJson
+> Task :app:generateServerJson UP-TO-DATE
+> Task :app:processResources
+> Task :shared:compileKotlin
+> Task :app:unpackVideoNatives
+> Task :shared:compileJava NO-SOURCE
+> Task :shared:classes UP-TO-DATE
+> Task :shared:jar
+> Task :app:syncMainStartupLibs
+
+> Task :app:compileKotlin
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/Main.kt:111:24 'fun painterResource(resourcePath: String): Painter' is deprecated. Migrate to the Compose resources library. See https://www.jetbrains.com/help/kotlin-multiplatform-dev/compose-images-resources.html If you need to load resources specificly from Java classpath, you should still use the new resource library and use a snippet from https://github.com/JetBrains/compose-multiplatform-core/pull/1457.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/Main.kt:154:77 'fun painterResource(resourcePath: String): Painter' is deprecated. Migrate to the Compose resources library. See https://www.jetbrains.com/help/kotlin-multiplatform-dev/compose-images-resources.html If you need to load resources specificly from Java classpath, you should still use the new resource library and use a snippet from https://github.com/JetBrains/compose-multiplatform-core/pull/1457.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/domain/session/ProcessSessionUseCase.kt:138:62 Unnecessary non-null assertion (!!) on a non-null receiver of type 'CaptureFormat'.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/infrastructure/network/ServerEndpoints.kt:17:23 Redundant creation of Json format. Creating instances for each usage can be slow.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/navigation/EditorComponent.kt:300:51 Condition is always 'false'.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/navigation/TaskComponent.kt:561:13 'when' is exhaustive so 'else' is redundant here.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/navigation/TaskComponent.kt:705:9 'when' is exhaustive so 'else' is redundant here.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/navigation/TaskComponent.kt:758:13 'when' is exhaustive so 'else' is redundant here.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/ui/CalibrationContent.kt:118:31 'fun painterResource(resourcePath: String): Painter' is deprecated. Migrate to the Compose resources library. See https://www.jetbrains.com/help/kotlin-multiplatform-dev/compose-images-resources.html If you need to load resources specificly from Java classpath, you should still use the new resource library and use a snippet from https://github.com/JetBrains/compose-multiplatform-core/pull/1457.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/ui/MainMenuContent.kt:81:27 'fun painterResource(resourcePath: String): Painter' is deprecated. Migrate to the Compose resources library. See https://www.jetbrains.com/help/kotlin-multiplatform-dev/compose-images-resources.html If you need to load resources specificly from Java classpath, you should still use the new resource library and use a snippet from https://github.com/JetBrains/compose-multiplatform-core/pull/1457.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/ui/MainMenuContent.kt:348:27 'fun painterResource(resourcePath: String): Painter' is deprecated. Migrate to the Compose resources library. See https://www.jetbrains.com/help/kotlin-multiplatform-dev/compose-images-resources.html If you need to load resources specificly from Java classpath, you should still use the new resource library and use a snippet from https://github.com/JetBrains/compose-multiplatform-core/pull/1457.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/ui/TaskContent.kt:524:65 'val Icons.Filled.VolumeOff: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.VolumeOff.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/ui/TaskContent.kt:524:93 'val Icons.Filled.VolumeUp: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.VolumeUp.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/ui/TaskContent.kt:792:30 'val Icons.Filled.ArrowForward: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ArrowForward.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/ui/VideoTaskBody.kt:167:55 'val Icons.Filled.KeyboardArrowLeft: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.KeyboardArrowLeft.
+w: file:///home/tomas/IdeaProjects/NewShare/.claude/worktrees/recita-v1.0.6/app/src/main/kotlin/org/example/app/ui/VideoTaskBody.kt:168:56 'val Icons.Filled.KeyboardArrowRight: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.KeyboardArrowRight.
+
+> Task :app:compileJava NO-SOURCE
+> Task :app:classes
+> Task :app:hotSnapshotMain
+> Task :app:syncMainStartupClasses
+> Task :app:hotRunArgfile
+
+> Task :app:hotRun
+  ________________________________________________________________________________________________
+| 
+| Compose Hot Reload (1.2.0)
+| Running 'org.example.app.MainKt'
+| JetBrains Runtime: /home/tomas/.gradle/jdks/jetbrains_s_r_o_-25-amd64-linux.2/bin/java
+| ________________________________________________________________________________________________
+| Explicit Reload Mode:
+| Use `./gradlew reload` to hot reload the application
+| Use `./gradlew :app:hotReloadMain` to hot reload the application (alternative)
+| Use `./gradlew :app:hotRun --auto` to automatically reload the application on source changes
+| ________________________________________________________________________________________________
+04:12:00.782 [AWT-EventQueue-0] INFO  o.e.a.i.network.KtorConfigApi - config fetch: HTTP 200
+04:12:00.821 [DefaultDispatcher-worker-1] INFO  o.e.a.i.network.KtorDeviceCheckinApi - device check-in: HTTP 200
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.jetbrains.skiko.Library in an unnamed module (file:/home/tomas/.gradle/caches/modules-2/files-2.1/org.jetbrains.skiko/skiko-awt/0.9.37.4/fc7470cca1041a52b182a921205c5c224e7709ad/skiko-awt-0.9.37.4.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+04:12:01.330 [AWT-EventQueue-0] INFO  o.e.a.d.upload.DeviceCheckinUseCase - device check-in: ok
+04:12:01.354 [AWT-EventQueue-0] INFO  o.e.a.d.c.RefreshConfigurationUseCase - config refresh: applied configVersion=2026-12-16.120843 site=E2E 1216 Clinic A
+04:12:01.358 [DefaultDispatcher-worker-2] INFO  o.e.a.d.logs.SendDeviceLogsUseCase - device logs: 0 sent, 0 unsendable, 0 retry later, 0 file failed, 0 already done, 0 unreadable, 0 not settled
+04:12:57.038 [DefaultDispatcher-worker-7] INFO  o.e.a.i.a.JvmContinuousSessionRecorder - capture format chosen: CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:12:57.047 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - microphone opened: 'alsa_playback.java [default]' (alsa_playback.java [default]|ALSA (http://www.alsa-project.org)|7.3.8-1-cachyos) gain=null format=CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:12:57.057 [AWT-EventQueue-0] INFO  o.e.a.d.session.StartSessionUseCase - session created session=2f098ca5ebea4c08a2af16770a36a288 tasks=1
+04:13:11.000 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - take started session=2f098ca5ebea4c08a2af16770a36a288 task=1/1 VocalTask rep=1 take=1
+04:13:19.114 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - take stopped session=2f098ca5ebea4c08a2af16770a36a288 task=1/1 VocalTask rep=1 take=1
+04:13:19.214 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - session finished session=2f098ca5ebea4c08a2af16770a36a288 tasks=1
+04:13:19.231 [DefaultDispatcher-worker-7] INFO  o.e.a.d.s.ProcessSessionUseCase - processing started (session 2f098ca5ebea4c08a2af16770a36a288)
+04:13:19.290 [DefaultDispatcher-worker-7] INFO  o.e.a.d.s.ProcessSessionUseCase - processing done: 1 clips (session 2f098ca5ebea4c08a2af16770a36a288)
+04:13:36.854 [DefaultDispatcher-worker-5] INFO  o.e.a.i.network.KtorUploadApi - upload ok for session=2f098ca5ebea4c08a2af16770a36a288: HTTP 200
+04:13:36.863 [DefaultDispatcher-worker-5] INFO  o.e.a.d.upload.UploadSessionUseCase - upload attempt: session=2f098ca5ebea4c08a2af16770a36a288 attempt=1 outcome=Success
+04:13:36.867 [AWT-EventQueue-0] INFO  o.e.app.navigation.UploadComponent - upload batch: 1 session(s), 1 ok, 0 failed
+04:13:36.867 [DefaultDispatcher-worker-5] INFO  o.e.a.d.logs.SendDeviceLogsUseCase - device logs: 0 sent, 0 unsendable, 0 retry later, 0 file failed, 0 already done, 0 unreadable, 0 not settled
+04:13:36.873 [DefaultDispatcher-worker-5] INFO  o.e.a.i.network.KtorDeviceCheckinApi - device check-in: HTTP 200
+04:13:36.877 [AWT-EventQueue-0] INFO  o.e.a.d.upload.DeviceCheckinUseCase - device check-in: ok
+04:14:14.302 [DefaultDispatcher-worker-11] INFO  o.e.a.i.a.JvmContinuousSessionRecorder - capture format chosen: CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:14:14.303 [AWT-EventQueue-0] INFO  o.e.app.navigation.SessionComponent - microphone opened: 'alsa_playback.java [default]' (alsa_playback.java [default]|ALSA (http://www.alsa-project.org)|7.3.8-1-cachyos) gain=null format=CaptureFormat(sampleRate=48000, bits=16, channels=1)
+04:14:14.309 [AWT-EventQueue-0] INFO  o.e.a.d.session.StartSessionUseCase - session created session=a986f73620ea41758e9c5861ca8a3551 tasks=1

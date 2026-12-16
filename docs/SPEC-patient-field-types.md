@@ -1,6 +1,6 @@
 # Spec: typed fields in the participant form shown before a protocol
 
-Approved 2026-12-16.
+Approved 2026-12-16. Done the same day, run 19 included ([report](testing/e2e/reports/2026-12-16-run-19-typed-participant-fields/report.md)).
 
 **Goal:** examiners click or pick structured values (choice, number, date) instead of typing codes, and one bad field never blocks a config.
 **Source:** `02_desktop_brief.md` and `03_desktop_e2e_test_plan.md`. They are in `task_protocoller_web_app` (branch `newshare`), not in this repo. The contract is §5.1 of the web's JSON spec.

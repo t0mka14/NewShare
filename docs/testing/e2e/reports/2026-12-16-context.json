@@ -7,7 +7,67 @@
     "protocolName": "E2E 1216 Field types",
     "patientCodePrefix": "E2E1216-FT",
     "secretsKey": "E2E-1216-Clinic-A",
-    "protocolId": 18,
-    "protocolVersion": 2
-  }
+    "protocolId": 22,
+    "protocolVersion": 4,
+    "stage": "c7",
+    "configVersionAfterC7": "2026-12-16.120843",
+    "plainProtocolId": 24,
+    "plainProtocolVersion": 1,
+    "appCommitPass2": "5acb357"
+  },
+  "sessions": [
+    {
+      "run": "19",
+      "patient": "E2E1216-FT-1",
+      "sessionId": "fedf88a79bd24f689219353eb7ef564a",
+      "uploaded": true,
+      "serverStatus": "invalid (malformed: pure-tone ZIP over the 20x total ratio cap)",
+      "note": "C3/C4, no date (date dialog not drivable)"
+    },
+    {
+      "run": "19",
+      "patient": "E2E1216-FT-4",
+      "sessionId": "93fd4aa11da4436db8069d497a2452ed",
+      "uploaded": true,
+      "serverStatus": "valid",
+      "note": "C3-C5 redo with noisy audio, no date"
+    },
+    {
+      "run": "19",
+      "patient": "E2E1216-FT-2",
+      "sessionId": "51d0931f0d984e7c909b719cea0dc12c",
+      "uploaded": false,
+      "note": "C6, recorded and processed"
+    },
+    {
+      "run": "19",
+      "patient": "E2E1216-FT-3",
+      "sessionId": "2f098ca5ebea4c08a2af16770a36a288",
+      "uploaded": true,
+      "serverStatus": "valid",
+      "note": "D3, v1.0.6 build in ../recita-v1.0.6"
+    },
+    {
+      "run": "19",
+      "patient": "E2E1216-FT-5",
+      "sessionId": "a986f73620ea41758e9c5861ca8a3551",
+      "uploaded": false,
+      "note": "D4 (weight 500), not recorded"
+    },
+    {
+      "run": "19-pass2",
+      "patient": "E2E1216-FT-6",
+      "sessionId": "0df879eb014e496c8d72d5e8d8ac43b3",
+      "uploaded": true,
+      "serverStatus": "valid",
+      "note": "C3-C5 with date 2020-01-31, commit 5acb357"
+    },
+    {
+      "run": "19-pass2",
+      "patient": "E2E1216-FT-7",
+      "sessionId": "e023259e3573406a994670ef23d268e0",
+      "uploaded": false,
+      "note": "C10 plain protocol, session folder created, not recorded"
+    }
+  ]
 }

@@ -21,12 +21,13 @@ Context file `reports/<date>-context.json` (ids, committed), secrets file `repor
 |---|---|
 | `E2E_PASSWORD=<master password, test plan §2> $PY $R19/login.py` | One master login (rate limited) into the state dir. |
 | `$PY $R19/a0_setup.py` | Study "E2E <MMDD> Field types study", clinic "E2E <MMDD> Clinic A", the assignment. Idempotent. Ids go to the context file, the clinic token to the secrets file. |
-| `$PY $R19/a1_create_protocol.py` | Protocol "E2E <MMDD> Field types" through the real editor: one phonation task, Participant code, the six custom fields, the file name template; screenshots `A1-identifiers-dialog`, `A1-identifiers-preview`, `A1-file-name-dialog`. Refuses to run twice (`E2E_FORCE=1` overrides). `E2E_SAVE=0` stops before the protocol Save: use it only to retake the screenshots. |
+| `$PY $R19/a1_create_protocol.py` | Protocol "E2E <MMDD> Field types" through the real editor: one phonation task, Participant code, the six custom fields, the file name template; screenshots `A1-identifiers-dialog`, `A1-identifiers-preview`, `A1-file-name-dialog`. Refuses to run twice (`E2E_FORCE=1` overrides). `E2E_SAVE=0` stops before the protocol Save (a dry run; it still needs a protocol name that does not exist yet, so it cannot retake the pictures later: use `C6-identifiers-dialog` for the preview). |
 | `$PY $R19/a2_add_czech.py` | Adds the Czech variant (C9) and saves a new version. Idempotent. |
+| `$PY $R19/a4_plain_protocol.py` | For C10: protocol "E2E <MMDD> Plain fields" with untyped fields only (Participant code, Sex, text field `visit_code` with placeholder `V01` and pattern `V[0-9]{2}`, required); checks in `/site-config` that no field has a `type`. Refuses to run twice (`E2E_FORCE=1`). Screenshot `A4-identifiers-dialog`. |
 | `$PY $R19/a3_site_config.py [base\|c6\|c7] [out.json]` | Checks `/site-config` of the clinic: field order, types, display, required, option codes and labels, number limits, template, "Třes" = `tres`. Exit 1 on a failed check. The saved JSON has no token. |
 | `$PY $R19/c67_edit_protocol.py c6` / `c7` | C6: label "Left-handed" -> "Left hand", code kept. C7: add "Multiple system atrophy" (`MSA`), remove "Healthy control". Each Save makes a new protocol version; the context file follows. Then `a3_site_config.py c6` / `c7`. |
 | `$PY $R19/check_session.py <session dir> c3\|c6 [--n 1]` | Read-only. `participant.json` values (all strings) against the case, no other non-blank value, clip name, `examination.json` clipFile, and the ZIP's `participant.json` if `archive/*.zip` exists. Code is `E2E<MMDD>-FT-<n>`. `--expect key=value`, `--clip NAME` override. |
-| `$PY $R19/check_upload.py <sessionId> c3\|c6 [--n 1]` | The server record: status valid; before a reveal only the code is visible (API and UI); presses **Show values** in the web UI and compares the codes; screenshots `C5-before-show`, `C5-after-show` (installation ids blacked out). The reveal is audited: run it once per session. |
+| `$PY $R19/check_upload.py <sessionId> c3\|c6 [--n 1]` | The server record: status valid; before a reveal only the code is visible (API and UI); presses **Show values** in the web UI and compares the codes; screenshots `C5-before-show-n<N>`, `C5-after-show-n<N>` (N = `--n`; installation ids blacked out). The reveal is audited: run it once per session. |
 | `$PY $R19/set_site_token.py --data-dir <app data dir> [--key K\|--paris\|--clear] [--drop-installation-id]` | Writes the clinic token into the app's `config/settings.json` (app stopped), never prints it. Default key: this run's clinic. Needed when typing the token in Settings is not wanted. |
 
 Session ids: the folder name is `<date>_<code>_<sessionId>`; the id is its last part.
@@ -38,7 +39,7 @@ takes the server away from the app without root and without touching the server.
 
 ## Linux virtual microphone
 
-`mic.sh up` (virtual source "E2E Virtual Mic" as the default PipeWire source) / `tone` / `play FILE` / `loop FILE` / `check` / `down`. Needs `pw-loopback`,
+`mic.sh up` (virtual source "E2E Virtual Mic" as the default PipeWire source) / `tone` (sine plus white noise: a pure tone makes the server reject the ZIP) / `play FILE` / `loop FILE` / `check` / `down`. Needs `pw-loopback`,
 `pw-play`, `pactl`, `ffmpeg`. It changes the desktop's default microphone until `down`. Java Sound lists ALSA devices and `[default]`; the virtual mic is picked through `[default]`.
 
 ## Self-test of the checkers (no app needed)

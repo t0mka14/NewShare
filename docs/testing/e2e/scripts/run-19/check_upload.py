@@ -1,6 +1,6 @@
 """C5: the uploaded session on the server. Usage: check_upload.py <sessionId> [c3|c6] [--n 1]   (E2E_HEADLESS=1 for headless)
 1. API detail (master): status valid; before any reveal, participant.fields has the patient code and every other value null (maskedKeys).
-2. Web UI: open #/recordings/<id>, screenshot C5-before-show (only the code visible), press "Show values", screenshot C5-after-show,
+2. Web UI: open #/recordings/<id>, screenshot C5-before-show-n<N> (only the code visible), press "Show values", screenshot C5-after-show-n<N>,
    read the values from the page and compare them with the expected codes (the web shows stored codes, not labels).
 Pressing "Show values" is audited on the server (one reveal per run). Installation IDs are blacked out in the screenshots. Exit 1 on failure."""
 import argparse, os, re, sys
@@ -43,14 +43,14 @@ with sync_playwright() as pw:
     print("shown before:", before)
     visible = [k for k, v in before.items() if not re.fullmatch(r"[••]+", v)]
     check(len(visible) == 1 and exp["patient_code"] in before.values(), "UI before Show values: only the participant code is visible (%d visible)" % len(visible))
-    blackout_ids(p); p.screenshot(path=os.path.join(ui.SHOTS, "C5-before-show.png"), full_page=True)
+    blackout_ids(p); p.screenshot(path=os.path.join(ui.SHOTS, "C5-before-show-n%s.png" % a.n), full_page=True)
     p.get_by_role("button", name="Show values").click(); p.wait_for_timeout(1500)
     after = read(); print("shown after:", after)
     vals = list(after.values())
     for k, v in exp.items():
         check(v in vals, "UI after Show values: %s = %r" % (k, v))
     check(not any(re.fullmatch(r"[••]+", v) for v in vals), "UI after: nothing masked any more")
-    blackout_ids(p); p.screenshot(path=os.path.join(ui.SHOTS, "C5-after-show.png"), full_page=True)
+    blackout_ids(p); p.screenshot(path=os.path.join(ui.SHOTS, "C5-after-show-n%s.png" % a.n), full_page=True)
     b.close()
 print("RESULT", "FAILED (%d)" % len(fails) if fails else "all checks passed")
 sys.exit(1 if fails else 0)

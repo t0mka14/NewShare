@@ -840,7 +840,7 @@ The rest of the plan was written for a Windows VM. For this run on Linux:
    `[default]`; choose `[default]` in Settings if the app shows a picker. `mic.sh gain 300`, then play a 220 Hz tone
    (`mic.sh tone 220 60 &`) or a speech file (`mic.sh loop speech.wav &`); `mic.sh check` should show a mean above −40 dB. Whether the
    app really captures from it is checked in C4 (a clip with sound, `ffprobe`/`ffmpeg volumedetect` on the clip); a silent mic is not
-   detected by the app (F-117). The mic is needed only for C4 and the second session of C6.
+   detected by the app (F-117). `mic.sh tone` plays a sine plus white noise (a pure tone compresses 70x and the server rejects the ZIP as `malformed`); the mic is needed only for C4 and the second session of C6.
 5. **Screenshots.** App window: `scripts/run-19/shot.sh <file.png>`, which captures only the Recita window. **Never call the MCP
    `take_screenshot` on KDE/Wayland:** it asks for screen sharing, the capture fails even after Share is pressed, the dialog comes
    back, and the app is frozen meanwhile (2026-12-16). If it was called, stop the app. Web pages: the scripts save them.
@@ -852,7 +852,14 @@ The rest of the plan was written for a Windows VM. For this run on Linux:
    Keep the desktop unlocked. `get_semantic_tree`, `click` and `type_text` need no permission dialog.
 8. **App clicks** stay runner steps through the compose-hot-reload MCP (`click`, `type_text`, `get_semantic_tree`).
    Use the semantic tree for the tags of the fields (`patientInfo` tags, field names as in the table below), and for values that
-   screenshots show poorly. Window size 1000×820 as in §3.4.
+   screenshots show poorly. Window size 1000×820 as in §3.4: the window may open smaller (990×834), so call `resize_window` 1000×820 after every start.
+   **Refresh the config:** Main -> Settings -> `settings.refreshConfigButton` -> `settings.backButton` ("Save and go back"); the app log then has `config refresh: applied`.
+   The Settings tree shows the token and the installation id in clear text: never paste it into a report.
+   **Date field:** click `patientInfo.fieldCalendar.<name>` ("Open calendar" / "Otevřít kalendář"), then the node described "Switch to text input mode", `type_text` the digits into the "Date" input
+   (`20200131` in English: the hint is YYYY-MM-DD; in Czech the order is DD.MM.YYYY: `31012020`), then `patientInfo.dateDialog.confirmButton`. `patientInfo.fieldClear.<name>` clears it.
+   While a dialog is open, `shot.sh` fails ("Permission denied"): use the tree, take the picture after the dialog closes. If the window is `_NET_WM_STATE_HIDDEN`
+   (`xprop -id <id> _NET_WM_STATE`, the desktop minimised or switched it away) no screenshot works either.
+   Real key presses (Escape in the dialog) cannot be sent without root on Wayland (no `xdotool`; python-xlib XTEST does not move the pointer): mark it not checked.
 
 #### Web set-up (steps 1 to 4 of the web plan, §5.1)
 
@@ -864,9 +871,12 @@ Run, in order, from the repo root with `env.sh` sourced:
    (required), and the custom fields below, with the file name template
    `${field.patient_code}_${field.handedness}_${field.updrs}_${field.diagnosis_date}_${taskIndex}_${task.subtype}_Rep${repetition}`.
    Then `$PY $R19/a2_add_czech.py` (Czech variant, for C9). 📷 The identifiers dialog with its preview and the file name dialog
-   (the script saves `A1-identifiers-dialog`, `A1-identifiers-preview`, `A1-file-name-dialog`). If the protocol already exists, retake
-   the pictures with `E2E_SAVE=0 $PY $R19/a1_create_protocol.py`; that saves nothing.
-3. `$PY $R19/a3_site_config.py base <logs>/site-config-base.json`. Check: every field has its `type`, the order, labels, option
+   (the script saves `A1-identifiers-dialog`, `A1-identifiers-preview`, `A1-file-name-dialog`). The pictures can be taken only when the
+   protocol is created (`E2E_SAVE=0` stops before the Save but still needs a name that does not exist yet). Later, the pictures `C6-identifiers-dialog`
+   and `C7-identifiers-dialog` (saved by `c67_edit_protocol.py`) show the same dialog with the live preview.
+3. `$PY $R19/a4_plain_protocol.py`: the second protocol "E2E <MMDD> Plain fields" with untyped fields only (Participant code, Sex, and the text field
+   `visit_code`, placeholder `V01`, pattern `V[0-9]{2}`, required); it checks in `/site-config` that no field has a `type`. For C10; the app then shows a protocol
+   picker in every part C start (pick "Field types" for C1 to C9). Then `$PY $R19/a3_site_config.py base <logs>/site-config-base.json`. Check: every field has its `type`, the order, labels, option
    codes, limits and template are as below, and **the code of "Třes" is `tres`** (all lines `ok`).
 
    | Name | Label | Type | Required | Settings |
@@ -890,14 +900,14 @@ Patient codes are `E2E<MMDD>-FT-<n>`; the session folder is `app/data/sessions/<
 |---|---|---|
 | C1 | Refresh the config in the app, pick the protocol and open the participant form. 📷 form (top and, after scrolling, the rest) | The same fields, order, labels and controls as the web preview (A1 picture): radios for Handedness, a dropdown for Diagnosis, three checkboxes, Weight with `kg`, MDS-UPDRS III, a date control. No hint text such as `left / right`, `30.5 – 250 kg` or `yyyy-MM-dd`. Styling may differ |
 | C2 | Press Continue on the empty form. 📷 | Errors on Participant code and Handedness only; no session folder |
-| C3 | Enter `E2E<MMDD>-FT-1`, Left-handed, Parkinson's disease, Třes and Bradykinesia, weight `72,5`, MDS-UPDRS III `32`, date 31 January 2020. Continue. 📷 the filled form before Continue | The session starts. `check_session.py <folder> c3 --n 1`: `participant.json` has `left`, `PD`, `tres;bradykinesia`, `72.5`, `32`, `2020-01-31`, all strings, nothing else. Run `check_session.py` after C4 as well: the clip is not there yet at this point |
+| C3 | Enter `E2E<MMDD>-FT-1`, Left-handed, Parkinson's disease, Třes and Bradykinesia, weight `72,5`, MDS-UPDRS III `32`, date 31 January 2020 (entered through the calendar dialog, see set-up item 8). Continue. 📷 the filled form before Continue | The session starts. `check_session.py <folder> c3 --n 1`: `participant.json` has `left`, `PD`, `tres;bradykinesia`, `72.5`, `32`, `2020-01-31`, all strings, nothing else. Run `check_session.py` after C4 as well: the clip is not there yet at this point |
 | C4 | Calibrate, record one take (Start, wait, Stop), finish the protocol, process, as run 03 steps 3 to 11 (leave the editor unchanged). 📷 result | Clip named `E2E<MMDD>-FT-1_left_32_2020-01-31_0_PHONATION_Rep1.wav` (`check_session.py` again, now the clip checks pass). The clip has sound (`ffmpeg -i <clip> -af volumedetect -f null -`, mean above −60 dB) |
-| C5 | Upload (Main → Upload). Then `check_upload.py <sessionId> c3 --n 1`. 📷 the two web pictures it saves (`C5-before-show`, `C5-after-show`) | Status valid. Before **Show values** only the participant code is visible, every other value is masked (API: `null`). After it the values equal C3 as codes (`left`, `PD`, `tres;bradykinesia`, `72.5`, `32`, `2020-01-31`). The web labels the rows by field name, not by the protocol's label (observed, not a finding) |
+| C5 | Upload (Main → Upload). Then `check_upload.py <sessionId> c3 --n 1`. 📷 the two web pictures it saves (`C5-before-show-n1`, `C5-after-show-n1`; the participant number is in the name) | Status valid. Before **Show values** only the participant code is visible, every other value is masked (API: `null`). After it the values equal C3 as codes (`left`, `PD`, `tres;bradykinesia`, `72.5`, `32`, `2020-01-31`). The web labels the rows by field name, not by the protocol's label (observed, not a finding) |
 | C6 | `$PY $R19/c67_edit_protocol.py c6`, then `a3_site_config.py c6` (all `ok`). 📷 the dialog it saves. Refresh the config in the app, start a second session `E2E<MMDD>-FT-2`, choose the first Handedness option. 📷 form | The app shows "Left hand". The second session stores `left` (`check_session.py <folder> c6 --n 2`). Record and process it (C4 steps) if time allows; the clip then starts `E2E<MMDD>-FT-2_left_` |
 | C7 | `$PY $R19/c67_edit_protocol.py c7`, then `a3_site_config.py c7`. Refresh the config in the app, open the form. 📷 the opened Diagnosis dropdown | The dropdown has Parkinson's disease and Multiple system atrophy, no Healthy control. Session 1's `participant.json` is unchanged (`check_session.py` on it again, c3 passes) |
 | C8 | Stop the app, stop `relay.py` (the server itself keeps running), check that `curl http://localhost:10002/` fails, start the app and open the form. 📷 | The same controls from the cached config (C7 state). Start `relay.py` again afterwards |
 | C9 | `relay.py` running again. Switch the app language to Czech, open the form. 📷 | Custom labels and option labels are unchanged (the web has one text for all languages; the script `a3` already checked that cs strings equal en). The app's own texts are Czech: errors (press Continue on the empty form), the empty dropdown entry, Continue and Back buttons |
-| C10 | Start a protocol saved before this feature: the demo clinic Paris of the local server has one (token in §2): `set_site_token.py --data-dir <app data> --paris --drop-installation-id` (app stopped; the dropped id makes the app register again, since a computer stays bound to the first clinic it contacted), then restart. Put the E2E clinic back afterwards with `set_site_token.py --drop-installation-id` | The form looks and behaves as before: text fields with their placeholders and patterns, the catalogue controls. Compare with an older screenshot (run 03) |
+| C10 | Start a protocol with untyped fields, as saved before the feature: pick "E2E <MMDD> Plain fields" in the protocol picker (made by `a4_plain_protocol.py`). The Paris demo protocol is typed on the current server (F-19-7) and cannot be used. No token change is needed | Participant code and Sex (catalogue; Sex is served as two radios) and "Visit code" as a plain text box with its placeholder `V01` (shown when focused). `X1` in Visit code: "Please check the format of this field.", no session. `V01`: the session starts, `participant.json` has `patient_code`, `sex` (`male`/`female`), `visit_code` = `V01`. Compare with run 03 (`step-2-*.png`) |
 
 Order: C1 to C5 on the base protocol, then C6, C7. C8 and C9 follow C7. C10 last in part C. Session 1 stays as the data for D.
 
