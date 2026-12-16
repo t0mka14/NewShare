@@ -125,7 +125,8 @@ The real run, in order ([checks in detail](#publishing-a-ci-release-both-platfor
 2. downloads the release into `packaging/build/release/X.Y.Z/` (wiped first) and runs the local
    checks for both platforms;
 3. runs the server checks: reachable, not published yet, newer than live, no platform dropped;
-4. uploads to `releases/.incoming-X.Y.Z/` (invisible to clients), verifies the checksums on the server,
+4. lets the server download the files from GitHub into `releases/.incoming-X.Y.Z/` (invisible to clients;
+   see "How the files reach the server"), verifies the checksums on the server,
    then renames the directory to `X.Y.Z/`. This is the moment the release goes live;
 5. checks the live endpoint for each platform; if that fails, it **withdraws** the release by renaming
    it to `.failed-X.Y.Z-<timestamp>`;
@@ -286,7 +287,14 @@ fails the endpoint check. A test-container release cannot be made this way; use 
 | `windows-x86_64` | `app-windows-x86_64.zip`, `runtime-windows-x86_64.zip`, `ffmpeg-windows-x86_64.zip`, `install-recita-windows-x64.zip`, `manifest-windows-x86_64.json` |
 | `macosx-arm64` | `app-macosx-arm64.zip`, `Recita-macosx-arm64.app.zip`, `install-recita-macosx-arm64.dmg`, `manifest-macosx-arm64.json` |
 
-Then one atomic upload: both platforms go into `releases/.incoming-<v>/`, are checksummed there,
+**How the files reach the server.** The server downloads them from GitHub itself (about 20 s for a
+release, instead of minutes over a home connection). For each file `release.sh` asks GitHub for a
+temporary link, which also works for a draft, and hands it to the server; no GitHub login is ever
+sent there. The `.sha256` files come from this machine, after the local checks, so a file that differs
+from the checked one is refused. Files the server cannot download are uploaded from here;
+`--upload-from-here` does that for all of them.
+
+Then one atomic publish: both platforms go into `releases/.incoming-<v>/`, are checksummed there,
 and renamed to `<v>/` in one step, so no client ever sees one platform without the other. After
 the rename the live endpoint is checked for **each** platform (`/api/version/latest?platform=...`):
 release number, every component's checksum and size, the installer's size, and the component
@@ -348,6 +356,7 @@ only that), `--verify-api URL` (default internal :10001/api), `--host ALIAS` (de
 | `releaseWindowsX64 must run on Windows` | Wrong host for a local check build. |
 | `nativeCompile` fails, `cl.exe` / MSVC not found | Local check build only: install the VS 2022 Build Tools C++ workload. |
 | `… withdrawn to …/.failed-x.y.z-…` | Uploaded but the live check failed, so it was hidden again. Look at the check lines above; delete the `.failed-*` directory once understood. |
+| `the server could not download it, uploading from here` | Not an error: the server could not reach GitHub for that file, so it is uploaded from this machine, only slower. |
 | Upload hangs | VPN MTU, see prerequisites. |
 | GitHub release is still a draft after `==> published` | The script printed a WARNING that marking it failed; run `gh release edit vX.Y.Z --draft=false --latest`. |
 

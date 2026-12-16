@@ -31,6 +31,8 @@
 #                      http://192.168.122.183:10001/api, because malenia's HTTPS address is not
 #                      reachable from the build machine. Both reach the same backend.
 #   --host ALIAS       ssh alias of the server (default: share_web)
+#   --upload-from-here send the files over this machine's own connection instead of letting the
+#                      server download them from GitHub
 #   --no-build         check what is already in packaging/build/release/<version>/ (with --dry-run)
 #   --dry-run          run every local check (and the download), upload nothing
 #   --check-only       only the server checks (not yet published, newer than live); no build
@@ -41,6 +43,11 @@
 #
 # Release flow (docs/dev/releasing.md): merge old_ui into master, tag v<x.y.z> on master and push the
 # tag, wait for CI's draft release, then run: tools/release/release.sh <x.y.z> --from-github
+#
+# The server downloads the files from GitHub itself (its connection is much faster than an upload from
+# here), through temporary links that this machine requests: no GitHub login ever reaches the server.
+# It checks them against the .sha256 files sent from here, which were checked locally. A file the
+# server cannot download is uploaded from here instead.
 #
 # Publishing is atomic: files of ALL selected platforms go to <releases>/.incoming-<v>/, are verified
 # there, and only then renamed to <releases>/<v>/. The backend ignores names that are not plain x.y.z,
@@ -62,6 +69,7 @@ DRY_RUN=0
 CHECK_ONLY=0
 VERIFY_LIVE=0
 ALLOW_DROP=0
+UPLOAD_FROM_HERE=0
 LIVE_PENDING=0   # 1 from the moment the release is renamed into place until its live check passed
 
 die() { echo "release: $*" >&2; exit 1; }
@@ -110,6 +118,7 @@ while [[ $# -gt 0 ]]; do
     --host) HOST="${2:?--host needs an ssh alias}"; shift 2 ;;
     --platforms) IFS=',' read -r -a PLATFORMS <<<"${2:?--platforms needs a list}"; shift 2 ;;
     --from-github) FROM_GITHUB=1; shift ;;
+    --upload-from-here) UPLOAD_FROM_HERE=1; shift ;;
     --no-build) BUILD=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --check-only) CHECK_ONLY=1; shift ;;
@@ -150,10 +159,11 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/packaging/build/release/$version"
 ssh_cmd=(ssh -o BatchMode=yes -o ServerAliveInterval=10 "$HOST")
 tmp_body="$(mktemp)"
+asset_ids="$(mktemp)"   # "id  name" of every checked GitHub asset
 # Runs on every exit. If the release went live and its live check never finished (dropped ssh,
 # Ctrl-C, SIGTERM), take it out of sight again rather than leaving clients an unchecked release.
 cleanup() {
-  rm -f "$tmp_body"
+  rm -f "$tmp_body" "$asset_ids"
   if [[ ${LIVE_PENDING:-0} -eq 1 ]]; then
     LIVE_PENDING=0
     echo "release: interrupted before the live check finished; withdrawing $version" >&2
@@ -163,6 +173,45 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Prints a temporary download link (valid for minutes, needs no login) for a GitHub release asset,
+# also one of a draft. The login goes to curl on stdin, so it never shows up in a process list.
+github_link() {
+  local token link
+  token=$(gh auth token) || return 1
+  link=$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
+    | curl -K - -sS --max-time 30 -o /dev/null -w '%{redirect_url}' -H "Accept: application/octet-stream" \
+        "https://api.github.com/repos/$GH_REPO_PIN/releases/assets/$1") || return 1
+  # Only a plain GitHub download address may go into the server's curl config.
+  [[ "$link" =~ ^https://[a-z0-9.-]+\.githubusercontent\.com/[^[:space:]\"\\]+$ ]] || return 1
+  printf '%s' "$link"
+}
+# fetch_on_server <asset id> <server dir> <file name>: the server downloads the asset itself.
+fetch_on_server() {
+  local link
+  link=$(github_link "$1") || { echo "release: no download link for $3" >&2; return 1; }
+  printf 'url = "%s"\n' "$link" | "${ssh_cmd[@]}" "cd '$2' && curl -K - -fsS --proto =https --retry 2 \
+    --connect-timeout 15 --speed-limit 100000 --speed-time 30 -o '$3'"
+}
+# transfer <server dir> <asset list: "id  name" lines> <local files...>
+# Checksum files always come from here: they are what the server checks its downloads against.
+transfer() {
+  local dir="$1" ids="$2" f name id sums=(); shift 2
+  if [[ $UPLOAD_FROM_HERE -eq 1 ]]; then scp -o BatchMode=yes -q "$@" "$HOST:$dir/"; return; fi
+  for f in "$@"; do [[ "$f" != *.sha256 ]] || sums+=("$f"); done
+  scp -o BatchMode=yes -q "${sums[@]}" "$HOST:$dir/" || return 1
+  for f in "$@"; do
+    [[ "$f" != *.sha256 ]] || continue
+    name="${f##*/}"
+    id=$(awk -v n="$name" '$2 == n { print $1 }' "$ids")
+    if [[ "$id" =~ ^[0-9]+$ ]] && fetch_on_server "$id" "$dir" "$name"; then
+      echo "  $name: downloaded by the server"
+    else
+      echo "  $name: the server could not download it, uploading from here"
+      scp -o BatchMode=yes -q "$f" "$HOST:$dir/" || return 1
+    fi
+  done
+}
 
 # Numeric x.y.z comparison: prints -1, 0 or 1.
 vcmp() { "$PY" -c 'import sys; a,b=(tuple(map(int,v.split("."))) for v in sys.argv[1:3]); print((a>b)-(a<b))' "$1" "$2"; }
@@ -379,9 +428,9 @@ if [[ $FROM_GITHUB -eq 1 ]]; then
     || die "cannot read GitHub release v$version"
   expected_digests="$(mktemp)"; rel_file="$(mktemp)"
   printf '%s\n' "$rel_lines" >"$rel_file"
-  "$PY" -I - "$version" "$expected_digests" "$rel_file" <<'EOF' || die "GitHub release v$version is not a CI release (see above)"
+  "$PY" -I - "$version" "$expected_digests" "$rel_file" "$asset_ids" <<'EOF' || die "GitHub release v$version is not a CI release (see above)"
 import json, sys
-version, out, rel_file = sys.argv[1:4]
+version, out, rel_file, ids_file = sys.argv[1:5]
 rels = [json.loads(l) for l in open(rel_file).read().splitlines() if l.strip()]
 bot = "github-actions[bot]"
 def fail(msg):
@@ -401,6 +450,7 @@ for a in assets:
     if not digest.startswith("sha256:"): fail(f"asset {a.get('name')!r} has no sha256 digest on GitHub")
     lines.append(f"{digest[7:].lower()}  {a['name']}")
 open(out, "w").write("\n".join(lines) + "\n")
+open(ids_file, "w").write("".join(f"{a['id']}  {a['name']}\n" for a in assets))
 EOF
   rm -rf "$out"; mkdir -p "$out"
   (cd "$root" && gh release download "v$version" -R "$GH_REPO_PIN" -D "$out") || die "gh release download v$version failed"
@@ -438,9 +488,9 @@ if [[ $DRY_RUN -eq 1 ]]; then
 fi
 
 incoming="$RELEASES_DIR/.incoming-$version"
-step "uploading to $HOST:$incoming"
+step "transferring to $HOST:$incoming"
 "${ssh_cmd[@]}" "rm -rf '$incoming' && install -d -m 755 '$incoming'"
-scp -o BatchMode=yes -q "${upload[@]}" "$HOST:$incoming/"
+transfer "$incoming" "$asset_ids" "${upload[@]}" || die "transfer failed; nothing was published"
 
 step "verifying on the server, then publishing"
 "${ssh_cmd[@]}" "set -e; cd '$incoming' && sha256sum -c --quiet ./*.sha256 && chmod 644 ./*" \
