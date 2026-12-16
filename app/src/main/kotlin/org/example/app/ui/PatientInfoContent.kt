@@ -63,7 +63,7 @@ fun PatientInfoContent(component: PatientInfoComponent, localization: UiLocaliza
                 state.fields.forEach { field ->
                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         val value = state.values[field.name].orEmpty()
-                        when (val kind = PatientFieldCatalogue.kindOf(field.name)) {
+                        when (val kind = PatientFieldCatalogue.kindOf(field)) {
                             FieldKind.AutoDate -> {
                                 Text(localization.resolve(field.labelKey), style = MaterialTheme.typography.titleMedium)
                                 Text(value, modifier = Modifier.testTag(TestTags.PatientInfo.field(field.name)))
@@ -73,9 +73,9 @@ fun PatientInfoContent(component: PatientInfoComponent, localization: UiLocaliza
                                 Text(localization.resolve(field.labelKey), style = MaterialTheme.typography.titleMedium)
                                 RadioSelector(
                                     selected = value.ifEmpty { null },
-                                    items = kind.options,
-                                    itemLabel = {
-                                        localization.resolvePlain(PatientFieldCatalogue.optionLabelKey(field.name, it))
+                                    items = kind.options.map { it.value },
+                                    itemLabel = { item ->
+                                        localization.resolvePlain(kind.options.first { it.value == item }.labelKey)
                                     },
                                     itemTag = { TestTags.PatientInfo.fieldOption(field.name, it) },
                                     onSelected = { component.onFieldChanged(field.name, it) },
@@ -83,7 +83,9 @@ fun PatientInfoContent(component: PatientInfoComponent, localization: UiLocaliza
                                 )
                             }
 
-                            FieldKind.Text -> {
+                            // The typed kinds get their own controls in the next increment.
+                            is FieldKind.SingleChoice, is FieldKind.MultipleChoice, is FieldKind.Number,
+                            FieldKind.Date, FieldKind.Text -> {
                                 // onFocusChanged also fires unfocused on first composition; only a real
                                 // focused → unfocused transition counts as leaving the field.
                                 var hadFocus by remember { mutableStateOf(false) }
@@ -150,5 +152,10 @@ fun PatientInfoContent(component: PatientInfoComponent, localization: UiLocaliza
 private fun FieldValidationError.messageKey(): String = when (this) {
     is FieldValidationError.Required -> "patientInfo.error.required"
     is FieldValidationError.PatternMismatch -> "patientInfo.error.pattern"
+    // Typed fields get their own messages in the next increment.
+    is FieldValidationError.NotANumber,
+    is FieldValidationError.NotAWholeNumber,
+    is FieldValidationError.OutOfRange,
+    is FieldValidationError.InvalidDate -> "patientInfo.error.pattern"
     is FieldValidationError.NotAnOption -> "patientInfo.error.option"
 }

@@ -71,7 +71,7 @@ class WebSampleConfigsTest {
 
     private val samples = listOf(
         "single_en", "multi_project", "variants_en_cs", "identifiers_full", "questionnaires",
-        "skipped_vision", "empty_settings", "restricted_languages", "legacy_protocol",
+        "skipped_vision", "empty_settings", "restricted_languages", "legacy_protocol", "identifier_types",
     ).map { "web_$it.json" }
 
     @TestFactory
@@ -117,5 +117,27 @@ class WebSampleConfigsTest {
             listOf("q3" to 0, "q7" to 1, "q4" to 0, "q8" to 1),
             shape.filter { it.first in setOf("q3", "q4", "q7", "q8") },
         )
+    }
+
+    @Test
+    fun `identifier types sample carries one field of each type and no warnings`() {
+        val config = load("web_identifier_types.json")
+        assertTrue(ConfigValidator.validate(config).warnings.isEmpty())
+
+        val fields = config.protocols.single().patientFields.associateBy { it.name }
+        assertEquals(
+            mapOf(
+                "patient_code" to null, "visit_number" to null, "handedness" to "SINGLE_CHOICE", "diagnosis" to "SINGLE_CHOICE",
+                "symptoms" to "MULTIPLE_CHOICE", "weight" to "NUMBER", "updrs" to "NUMBER", "diagnosis_date" to "DATE",
+            ),
+            fields.mapValues { it.value.type },
+        )
+        assertEquals("RADIO", fields.getValue("handedness").display)
+        assertEquals(PatientFieldOption("left", "p120_f_handedness_o1"), fields.getValue("handedness").options.first())
+        assertEquals(listOf("tremor", "rigidity", "bradykinesia"), fields.getValue("symptoms").options.map { it.value })
+        val weight = fields.getValue("weight")
+        assertEquals(listOf<Any?>(30.0, 250.0, true, "kg"), listOf(weight.min, weight.max, weight.decimals, weight.unit))
+        assertFalse(fields.getValue("updrs").decimals)
+        assertEquals(null, fields.getValue("updrs").unit)
     }
 }

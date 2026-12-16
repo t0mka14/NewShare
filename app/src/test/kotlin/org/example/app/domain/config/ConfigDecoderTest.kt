@@ -240,4 +240,76 @@ class ConfigDecoderTest {
         assertEquals(null, task.questions[0].showIf)
         assertEquals(QuestionCondition("a", listOf("a1")), task.questions[1].showIf)
     }
+
+    private fun decodeField(settings: String): PatientField {
+        val json = minimalConfigJson.replace(
+            "\"patientFields\": [",
+            "\"patientFields\": [ { \"name\": \"f\", \"labelKey\": \"f_l\", \"regex\": \"x+\", \"required\": true, $settings },",
+        )
+        val result = ConfigDecoder.decode(json)
+        assertEquals(listOf("f", "patient_code"), result.config.protocols.single().patientFields.map { it.name })
+        return result.config.protocols.single().patientFields.first()
+    }
+
+    private val plainField = PatientField("f", "f_l", regex = "x+", required = true)
+
+    @Test
+    fun `patient field type settings decode`() {
+        assertEquals(
+            plainField.copy(
+                type = "SINGLE_CHOICE", display = "DROPDOWN",
+                options = listOf(PatientFieldOption("a", "a_l"), PatientFieldOption("b", "b_l")),
+            ),
+            decodeField(
+                """"type": "SINGLE_CHOICE", "display": "DROPDOWN",
+                   "options": [{"value": "a", "labelKey": "a_l", "future": 1}, {"value": "b", "labelKey": "b_l"}]""",
+            ),
+        )
+        assertEquals(
+            plainField.copy(type = "NUMBER", min = 0.5, max = 250.0, decimals = true, unit = "kg"),
+            decodeField(""""type": "NUMBER", "min": 0.5, "max": 250, "decimals": true, "unit": "kg""""),
+        )
+    }
+
+    @Test
+    fun `an unknown patient field type or display decodes as it is`() {
+        assertEquals(plainField.copy(type = "SLIDER"), decodeField(""""type": "SLIDER", "future": {"a": 1}"""))
+        assertEquals(plainField.copy(type = "DATE", display = "CHIPS"), decodeField(""""type": "DATE", "display": "CHIPS""""))
+    }
+
+    @Test
+    fun `a wrongly shaped patient field setting keeps the field without its type settings`() {
+        val shapes = listOf(
+            """"type": 5""",
+            """"type": ["NUMBER"]""",
+            """"type": "SINGLE_CHOICE", "display": 1, "options": [{"value": "a", "labelKey": "a_l"}]""",
+            """"type": "SINGLE_CHOICE", "options": "a"""",
+            """"type": "SINGLE_CHOICE", "options": {"value": "a", "labelKey": "a_l"}""",
+            """"type": "SINGLE_CHOICE", "options": ["a", "b"]""",
+            """"type": "SINGLE_CHOICE", "options": [null]""",
+            """"type": "SINGLE_CHOICE", "options": [{"value": "a"}]""",
+            """"type": "SINGLE_CHOICE", "options": [{"labelKey": "a_l"}]""",
+            """"type": "SINGLE_CHOICE", "options": [{"value": 1, "labelKey": "a_l"}]""",
+            """"type": "SINGLE_CHOICE", "options": [{"value": "a", "labelKey": null}]""",
+            """"type": "NUMBER", "min": "low"""",
+            """"type": "NUMBER", "min": "30"""",
+            """"type": "NUMBER", "max": [250]""",
+            """"type": "NUMBER", "max": 1e999""",
+            """"type": "NUMBER", "decimals": 1""",
+            """"type": "NUMBER", "decimals": "true"""",
+            """"type": "NUMBER", "unit": 5""",
+        )
+        for (shape in shapes) {
+            assertEquals(plainField.copy(type = PatientField.MALFORMED_TYPE), decodeField(shape), shape)
+        }
+    }
+
+    @Test
+    fun `a null patient field setting counts as absent`() {
+        assertEquals(
+            plainField,
+            decodeField(""""type": null, "display": null, "options": null, "min": null, "max": null, "decimals": null, "unit": null"""),
+        )
+        assertEquals(plainField.copy(type = "NUMBER", max = 5.0), decodeField(""""type": "NUMBER", "min": null, "max": 5"""))
+    }
 }

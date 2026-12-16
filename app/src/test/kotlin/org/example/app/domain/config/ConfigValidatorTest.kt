@@ -157,4 +157,72 @@ class ConfigValidatorTest {
         assertTrue(result.isValid)
         assertTrue(result.warnings.isEmpty())
     }
+
+    private fun warningsFor(vararg fields: PatientField): List<ConfigValidationWarning> {
+        val result = ConfigValidator.validate(baseConfig(protocols = listOf(validProtocol().copy(patientFields = fields.toList()))))
+        assertTrue(result.isValid, "${result.errors}")
+        return result.warnings
+    }
+
+    private val options = listOf(PatientFieldOption("a", "a_l"), PatientFieldOption("b", "b_l"))
+
+    @Test
+    fun `an unknown patient field type is a warning`() {
+        assertEquals(
+            listOf(ConfigValidationWarning.UnknownFieldType("Share", "f", "SLIDER")),
+            warningsFor(PatientField("f", "l", type = "SLIDER")),
+        )
+    }
+
+    @Test
+    fun `a choice field without usable options is a warning`() {
+        assertEquals(
+            listOf(ConfigValidationWarning.NoUsableOptions("Share", "s"), ConfigValidationWarning.NoUsableOptions("Share", "m")),
+            warningsFor(
+                PatientField("s", "l", type = "SINGLE_CHOICE"),
+                PatientField("m", "l", type = "MULTIPLE_CHOICE", options = listOf(PatientFieldOption("a", ""))),
+            ),
+        )
+    }
+
+    @Test
+    fun `malformed patient field settings are a warning, as is min above max`() {
+        assertEquals(
+            listOf(ConfigValidationWarning.MalformedFieldSettings("Share", "f"), ConfigValidationWarning.MalformedFieldSettings("Share", "n")),
+            warningsFor(
+                PatientField("f", "l", type = PatientField.MALFORMED_TYPE),
+                PatientField("n", "l", type = "NUMBER", min = 5.0, max = 1.0),
+            ),
+        )
+    }
+
+    @Test
+    fun `usable types, plain text fields and catalogue names with a type give no warning`() {
+        assertEquals(
+            emptyList<ConfigValidationWarning>(),
+            warningsFor(
+                PatientField("text", "l"),
+                PatientField("s", "l", type = "SINGLE_CHOICE", display = "CHIPS", options = options),
+                PatientField("m", "l", type = "MULTIPLE_CHOICE", options = options),
+                PatientField("n", "l", type = "NUMBER"),
+                PatientField("d", "l", type = "DATE"),
+                PatientField("sex", "l", type = "NUMBER"),
+                PatientField("education", "l", type = "SLIDER"),
+                PatientField("current_date", "l", type = PatientField.MALFORMED_TYPE),
+                PatientField("patient_code", "l", type = "SINGLE_CHOICE"),
+            ),
+        )
+    }
+
+    @Test
+    fun `an invalid regex is a warning only where the regex is used`() {
+        assertEquals(
+            listOf(ConfigValidationWarning.InvalidFieldRegex("Share", "text")),
+            warningsFor(
+                PatientField("text", "l", regex = "["),
+                PatientField("d", "l", regex = "[", type = "DATE"),
+                PatientField("sex", "l", regex = "["),
+            ),
+        )
+    }
 }

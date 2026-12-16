@@ -12,6 +12,7 @@ import org.example.app.domain.config.ConfigSchemaMigrator
 import org.example.app.domain.config.ConfigValidationError
 import org.example.app.fakes.ConfigFixtures
 import org.example.app.fakes.TestAppDirectories
+import org.example.app.infrastructure.logging.captureLogs
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
@@ -242,5 +243,29 @@ class JsonConfigurationRepositoryTest {
         val (result, warnings) = applyWithShowIf(tempDir, "null")
         assertInstanceOf(ConfigApplyResult.Applied::class.java, result)
         assertTrue(warnings.none { it.contains("showIf") })
+    }
+
+    @Test
+    fun `a bad patient field type is logged and the config still applies`(@TempDir tempDir: Path) {
+        val sample = requireNotNull(javaClass.getResource("/fixtures/config/web_identifier_types.json")).readText()
+        // handedness' settings up to its first option; the leftover options go to an unknown key where needed.
+        val settings = Regex(""""type": "SINGLE_CHOICE",\s*"display": "RADIO",\s*"options": \[""")
+        val cases = mapOf(
+            """"type": "SLIDER", "options": [""" to "has unknown type 'SLIDER'",
+            """"type": "SINGLE_CHOICE", "options": [], "ignored": [""" to "has no usable options",
+            """"type": 5, "options": [""" to "has malformed type settings",
+        )
+        for ((replacement, expected) in cases) {
+            val json = sample.replaceFirst(settings, Regex.escapeReplacement(replacement))
+            val cache = RawConfigCache(TestAppDirectories(java.nio.file.Files.createTempDirectory(tempDir, "f")))
+            val repo = JsonConfigurationRepository(cache)
+
+            val fetchLogs = captureLogs { assertInstanceOf(ConfigApplyResult.Applied::class.java, repo.applyFetched(json), expected) }
+            val cacheLogs = captureLogs { assertEquals(8, repo.loadCached()?.protocols?.single()?.patientFields?.size, expected) }
+            for (logs in listOf(fetchLogs, cacheLogs)) {
+                val warnings = logs.filter { it.level == Level.WARN }.map { it.formattedMessage }
+                assertEquals(listOf("patient field handedness (protocol Field types) $expected; showing a text field"), warnings)
+            }
+        }
     }
 }

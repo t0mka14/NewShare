@@ -52,7 +52,7 @@ class DefaultPatientInfoComponent(
 ) : PatientInfoComponent, ComponentContext by componentContext {
 
     private val autoFilled: Map<String, String> = fields
-        .filter { PatientFieldCatalogue.kindOf(it.name) == PatientFieldCatalogue.FieldKind.AutoDate }
+        .filter { PatientFieldCatalogue.kindOf(it) == PatientFieldCatalogue.FieldKind.AutoDate }
         .associate { it.name to examinationDate.toString() }
 
     private val _state = MutableValue(PatientInfoComponent.State(fields = fields, values = autoFilled))
