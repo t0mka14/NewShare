@@ -153,9 +153,11 @@ class PatientInfoTypedFieldsUiTest {
         // A text field's placeholder shows once it has focus; the typed ones must have none even then.
         click(PatientInfo.field("visit_number"))
         onNodeWithText("V0", useUnmergedTree = true).assertExists()
-        listOf("weight", "updrs").forEach { click(PatientInfo.field(it)) }
-        fixture.protocols.single().patientFields.filter { it.type != null }.forEach {
-            onNodeWithText(it.placeholder, useUnmergedTree = true).assertDoesNotExist()
+        listOf("weight", "updrs").forEach { focused ->
+            click(PatientInfo.field(focused))
+            fixture.protocols.single().patientFields.filter { it.type != null }.forEach {
+                onNodeWithText(it.placeholder, useUnmergedTree = true).assertDoesNotExist()
+            }
         }
     }
 
@@ -466,6 +468,19 @@ class PatientInfoTypedFieldsUiTest {
         assertEquals("", form.stored("diagnosis_date"))
         onNodeWithTag(PatientInfo.DATE_DIALOG).assertDoesNotExist()
         onNodeWithTag(PatientInfo.fieldClear("diagnosis_date")).assertDoesNotExist()
+    }
+
+    @Test
+    fun `Enter and Space on the clear button clear the date instead of opening the dialog`() {
+        for (key in listOf(Key.Enter, Key.Spacebar)) runComposeUiTest {
+            val form = showForm(listOf(sampleField("diagnosis_date")))
+            form.component.onFieldChanged("diagnosis_date", "2020-01-31")
+            waitForIdle()
+            onNodeWithTag(PatientInfo.fieldClear("diagnosis_date")).requestFocus().performKeyInput { pressKey(key) }
+            waitForIdle()
+            assertEquals("", form.stored("diagnosis_date"), "$key")
+            onNodeWithTag(PatientInfo.DATE_DIALOG).assertDoesNotExist()
+        }
     }
 
     @Test

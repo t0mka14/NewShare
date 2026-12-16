@@ -401,8 +401,8 @@ A field outside the catalogue can carry a `type` and that type's settings:
 - An optional field the examiner never touches is absent from `participant.json`; one whose answer
   was taken back is `""`.
 
-**How this app treats the open cases.** The config always loads; each case below gives a text
-field and a logged warning in `app.log`, except an unknown `display`, which gets no warning.
+**How this app treats the open cases.** The config always loads. Where a case below gives a text
+field or skips a pattern check, a warning is logged in `app.log`.
 
 - **Unknown `type`:** text field.
 - **Unusable `options`** (missing, empty, a blank `value` or `labelKey`, a `value` containing `;`,
@@ -413,9 +413,9 @@ field and a logged warning in `app.log`, except an unknown `display`, which gets
   boolean): the field loses all its type settings and is text. A `null` setting counts as absent.
 - **Limits no number can satisfy** (`min` above `max`, or, without `decimals`, no whole number
   between them): text field, so a required field cannot block the protocol.
-- **Unknown `display`:** `RADIO`.
+- **Unknown `display`:** `RADIO`, no warning.
 - **Invalid `regex`** (on a text field): no pattern check, with a warning.
-- `patient_code` and the other catalogue names ignore `type` and its settings.
+- **Catalogue names** (`patient_code` included) ignore `type` and its settings, no warning.
 - **Example:** `docs/ext_app_samples/identifier_types.json` (web repo).
 
 ## 6. Strings / localization

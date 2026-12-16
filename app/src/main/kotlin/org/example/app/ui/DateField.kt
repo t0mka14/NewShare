@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -58,6 +59,7 @@ internal fun DateField(
     modifier: Modifier = Modifier,
 ) {
     var dialogOpen by remember { mutableStateOf(false) }
+    var fieldFocused by remember { mutableStateOf(false) }
     // A text field swallows clicks, also when read-only; its press interactions still report them.
     val interactionSource = remember { MutableInteractionSource() }
     LaunchedEffect(interactionSource) {
@@ -82,8 +84,10 @@ internal fun DateField(
         isError = isError,
         singleLine = true,
         interactionSource = interactionSource,
-        modifier = modifier.onPreviewKeyEvent { event ->
-            val opens = event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar
+        modifier = modifier.onFocusChanged { fieldFocused = it.isFocused }.onPreviewKeyEvent { event ->
+            // The clear button inside the field has these keys for itself.
+            val opens = fieldFocused &&
+                (event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar)
             if (opens && event.type == KeyEventType.KeyUp) dialogOpen = true
             opens
         },

@@ -130,13 +130,16 @@ class TypedParticipantFieldsScenarioTest {
         // visit_number (plain text) still shows its placeholder once focused
         click(PatientInfo.field("visit_number"))
         onNodeWithText("V0", useUnmergedTree = true).assertExists()
-        // focus every typed input so a placeholder, if any, would show; none of the fallback hints may
-        listOf("weight", "updrs", "diagnosis_date").forEach { click(PatientInfo.field(it)); if (it == "diagnosis_date") {
-            // the date field opens its calendar; close it again
-            onNodeWithTag(PatientInfo.DATE_CANCEL_BUTTON).performClick(); waitForIdle()
-        } }
-        listOf("left / right / both", "PD / MSA / HC", "tremor;rigidity;bradykinesia", "30 – 250 kg", "0 – 132", "yyyy-MM-dd")
-            .forEach { onNodeWithText(it, useUnmergedTree = true, substring = true).assertDoesNotExist() }
+        // a placeholder shows only while its field has focus, so look for the fallback hints after focusing each typed input
+        listOf("weight", "updrs", "diagnosis_date").forEach { name ->
+            click(PatientInfo.field(name))
+            if (name == "diagnosis_date") { // it opens its calendar; close it again
+                onNodeWithTag(PatientInfo.DATE_CANCEL_BUTTON).performClick()
+                waitForIdle()
+            }
+            listOf("left / right / both", "PD / MSA / HC", "tremor;rigidity;bradykinesia", "30 – 250 kg", "0 – 132", "yyyy-MM-dd")
+                .forEach { onNodeWithText(it, useUnmergedTree = true, substring = true).assertDoesNotExist() }
+        }
     }
 
     @Test
