@@ -1,5 +1,6 @@
 package org.example.app.ui
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -287,6 +289,60 @@ class PatientInfoTypedFieldsUiTest {
         weight.performTextReplacement("70")
         waitForIdle()
         onNodeWithTag(PatientInfo.fieldError("weight")).assertDoesNotExist()
+    }
+
+    /** A click at the top edge of [tag], where a control that moves down by one line is lost. */
+    private fun ComposeUiTest.pressTopEdgeThenRelease(tag: String, whilePressed: () -> Unit) {
+        onNodeWithTag(tag).performMouseInput {
+            moveTo(Offset(width / 2f, 2f))
+            press()
+        }
+        waitForIdle()
+        whilePressed()
+        onNodeWithTag(tag).performMouseInput { release() }
+        waitForIdle()
+    }
+
+    @Test
+    fun `an error from leaving a field waits for the click to end, so the clicked option is chosen`() = runComposeUiTest {
+        val form = showForm(listOf(sampleField("weight"), sampleField("handedness")))
+        val number = PatientInfo.field("weight")
+        val error = PatientInfo.fieldError("weight")
+        onNodeWithTag(number).performClick()
+        onNodeWithTag(number).performTextInput("abc")
+
+        pressTopEdgeThenRelease(PatientInfo.fieldOption("handedness", "left")) { onNodeWithTag(error).assertDoesNotExist() }
+
+        assertEquals("left", form.stored("handedness"))
+        onNodeWithTag(error).assertIsDisplayed()
+    }
+
+    @Test
+    fun `an error from leaving a field does not move Back away from the click`() = runComposeUiTest {
+        var backClicks = 0
+        val form = Form(listOf(sampleField("weight")))
+        setContent {
+            ShareTheme {
+                val localization = UiLocalization(LocalizedStringProvider(), "en", fixture)
+                PatientInfoContent(form.component, localization, onBack = { backClicks++ })
+            }
+        }
+        onNodeWithTag(PatientInfo.field("weight")).performClick()
+        onNodeWithTag(PatientInfo.field("weight")).performTextInput("abc")
+
+        pressTopEdgeThenRelease(PatientInfo.BACK_BUTTON) {}
+
+        assertEquals(1, backClicks)
+    }
+
+    @Test
+    fun `leaving a field by keyboard shows its error at once`() = runComposeUiTest {
+        showForm(listOf(sampleField("weight"), sampleField("handedness")))
+        onNodeWithTag(PatientInfo.field("weight")).performClick()
+        onNodeWithTag(PatientInfo.field("weight")).performTextInput("abc")
+        onNodeWithTag(PatientInfo.field("weight")).performKeyInput { pressKey(Key.Tab) }
+        waitForIdle()
+        onNodeWithTag(PatientInfo.fieldError("weight")).assertIsDisplayed()
     }
 
     private fun numberErrors(language: String): List<String> {

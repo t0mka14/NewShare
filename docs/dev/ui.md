@@ -149,6 +149,9 @@ in one place).
   optional date a clear button.
 - **Number input** is normalised in the component (`TypedFieldValues.normalizeNumber`: trimmed,
   comma to point); the field only keeps the cursor where the user left it.
+- **Errors wait for the click to end** (`AfterClick` in `PatientInfoContent.kt`): a mouse press takes
+  the focus from a text field, and an error line appearing before the release would move the
+  pressed control away and lose the click. Keyboard focus changes show the error at once.
 - **Option labels** are `localization.resolvePlain(option.labelKey)`; option tags use the stored
   `value`, never the label.
 - **Test tags:** `field(name)` (the control, or the group of radios/checkboxes),

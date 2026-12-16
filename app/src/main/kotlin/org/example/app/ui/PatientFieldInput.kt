@@ -37,6 +37,7 @@ internal fun PatientFieldInput(
     value: String,
     isError: Boolean,
     component: PatientInfoComponent,
+    onFocusLost: () -> Unit,
     localization: UiLocalization,
 ) {
     val label = localization.resolve(field.labelKey)
@@ -113,7 +114,7 @@ internal fun PatientFieldInput(
             unit = kind.unit,
             isError = isError,
             modifier = Modifier.fillMaxWidth()
-                .onFocusLost { component.onFieldFocusLost(field.name) }
+                .onFocusLost(onFocusLost)
                 .then(inputModifier),
         )
 
@@ -137,7 +138,7 @@ internal fun PatientFieldInput(
             isError = isError,
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
-                .onFocusLost { component.onFieldFocusLost(field.name) }
+                .onFocusLost(onFocusLost)
                 .then(inputModifier),
         )
     }

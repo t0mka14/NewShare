@@ -18,8 +18,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
@@ -37,8 +40,12 @@ private const val FIELDS_WIDTH = 0.70f
 @Composable
 fun PatientInfoContent(component: PatientInfoComponent, localization: UiLocalization, onBack: () -> Unit) {
     val state by component.state.subscribeAsState()
+    val afterClick = remember { AfterClick() }
 
-    Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.TopCenter) {
+    Box(
+        modifier = Modifier.fillMaxSize().trackClicks(afterClick).padding(32.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         // Scrolls: a protocol can define many fields, and Continue must stay reachable.
         Column(
             modifier = Modifier.contentWidth(1200.dp).verticalScroll(rememberScrollState()),
@@ -60,6 +67,7 @@ fun PatientInfoContent(component: PatientInfoComponent, localization: UiLocaliza
                             value = state.values[field.name].orEmpty(),
                             isError = state.errors[field.name].orEmpty().isNotEmpty(),
                             component = component,
+                            onFocusLost = { afterClick.run { component.onFieldFocusLost(field.name) } },
                             localization = localization,
                         )
                         if (field.helpKey.isNotEmpty() && localization.resolvePlain(field.helpKey).isNotBlank()) {
@@ -102,6 +110,39 @@ fun PatientInfoContent(component: PatientInfoComponent, localization: UiLocaliza
                     Text(localization.resolve("patientInfo.continueButton"))
                 }
             }
+        }
+    }
+}
+
+/**
+ * Delays actions until no mouse button is down. Pressing a control takes the focus from a text
+ * field; if that field's error appeared at once, it would push the control away from under the
+ * mouse and the click would be lost.
+ */
+private class AfterClick {
+    private var pressed = false
+    private val waiting = mutableListOf<() -> Unit>()
+
+    fun run(action: () -> Unit) {
+        if (pressed) waiting += action else action()
+    }
+
+    fun onPressedChanged(pressed: Boolean) {
+        this.pressed = pressed
+        if (pressed) return
+        val actions = waiting.toList()
+        waiting.clear()
+        actions.forEach { it() }
+    }
+}
+
+/** Reports a press before the controls inside handle it, and a release after. */
+private fun Modifier.trackClicks(afterClick: AfterClick): Modifier = pointerInput(afterClick) {
+    awaitPointerEventScope {
+        while (true) {
+            val pressed = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
+            if (!pressed) awaitPointerEvent(PointerEventPass.Final)
+            afterClick.onPressedChanged(pressed)
         }
     }
 }

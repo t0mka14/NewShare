@@ -1577,7 +1577,9 @@ Error taxonomy (normative, inlined from the old plan):
     check on Continue, leaving a text or number field (`PatientInfoComponent.onFieldFocusLost`) checks
     that field and shows its format errors; a "required" error shows there only once Continue
     has been tried, so tabbing through an empty form stays clean. Editing a field clears its
-    errors until the next check, so nothing flickers while typing. The Continue button keeps
+    errors until the next check, so nothing flickers while typing. When a mouse press takes the
+    focus, the check waits for the release (2026-12-16): an error line appearing in between moved
+    the pressed option or button away and the click was lost. The Continue button keeps
     its normal look and is always clickable. Chosen over the reverted 2026-10 round's
     check-on-every-keystroke, which flagged a partly typed code as wrong, and its
     disabled-looking-but-clickable Continue button.
