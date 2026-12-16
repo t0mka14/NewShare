@@ -172,7 +172,7 @@ All JSON is UTF-8. Read §6 first for how optional fields are encoded.
 | Field | Type | Meaning |
 |---|---|---|
 | `version` | int | `1` (omitted when 1). |
-| `fields` | object string→string | The protocol's `patientFields` values keyed by field `name`, all as strings. Which keys exist depends on the protocol (see the snapshot's `protocols[].patientFields`). |
+| `fields` | object string→string | The protocol's `patientFields` values keyed by field `name`, all as strings. Which keys exist depends on the protocol (see the snapshot's `protocols[].patientFields`). Typed fields store the option `value`, the ticked values joined by `;`, a number with `.`, or `yyyy-MM-dd`; an optional field never touched has no key, one cleared is `""` (JSON spec §5.1). |
 | `createdAt` | string | ISO-8601 UTC time the session started. |
 
 ```json

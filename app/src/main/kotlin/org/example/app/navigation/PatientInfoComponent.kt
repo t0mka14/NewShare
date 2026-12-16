@@ -6,6 +6,8 @@ import com.arkivanov.decompose.value.Value
 import org.example.app.domain.config.PatientField
 import org.example.app.domain.participant.FieldValidationError
 import org.example.app.domain.participant.PatientFieldCatalogue
+import org.example.app.domain.participant.PatientFieldCatalogue.FieldKind
+import org.example.app.domain.participant.TypedFieldValues
 import org.example.app.domain.participant.ValidateParticipantInfoUseCase
 import java.time.LocalDate
 
@@ -14,7 +16,16 @@ interface PatientInfoComponent {
 
     fun onFieldChanged(fieldName: String, value: String)
 
-    /** A text field lost focus: check it and show its format errors (§13 decision 56). */
+    /**
+     * A radio button or checkbox of a typed choice field was clicked. Checkboxes toggle; a radio
+     * button is chosen, or taken back if it was already chosen and the field is optional.
+     */
+    fun onOptionClicked(fieldName: String, option: String)
+
+    /** Takes back the answer of an optional field; ignored for a required one. */
+    fun onFieldCleared(fieldName: String)
+
+    /** A text or number field lost focus: check it and show its format errors (§13 decision 56). */
     fun onFieldFocusLost(fieldName: String)
 
     fun onContinue()
@@ -36,7 +47,7 @@ interface PatientInfoComponent {
  * use case's own doc comment ("the caller ... is the Phase 2 UI's SessionComponent").
  *
  * `current_date` fields (the catalogue's auto-filled date) start as [examinationDate] in ISO form
- * and ignore edits.
+ * and ignore edits. Typed numbers are stored with a decimal point, whatever was typed.
  *
  * Errors show at two points (§13 decision 56): when a field loses focus (its format errors;
  * "required" only once Continue has been tried) and on Continue (every field). Editing a field
@@ -52,7 +63,7 @@ class DefaultPatientInfoComponent(
 ) : PatientInfoComponent, ComponentContext by componentContext {
 
     private val autoFilled: Map<String, String> = fields
-        .filter { PatientFieldCatalogue.kindOf(it.name) == PatientFieldCatalogue.FieldKind.AutoDate }
+        .filter { PatientFieldCatalogue.kindOf(it) == FieldKind.AutoDate }
         .associate { it.name to examinationDate.toString() }
 
     private val _state = MutableValue(PatientInfoComponent.State(fields = fields, values = autoFilled))
@@ -61,8 +72,38 @@ class DefaultPatientInfoComponent(
     /** Set by the first Continue: from then on a focus-loss check also reports "required". */
     private var continueAttempted = false
 
+    private fun field(fieldName: String): PatientField? = _state.value.fields.find { it.name == fieldName }
+
+    private fun valueOf(fieldName: String): String = _state.value.values[fieldName].orEmpty()
+
     override fun onFieldChanged(fieldName: String, value: String) {
         if (fieldName in autoFilled) return
+        if (field(fieldName)?.let(PatientFieldCatalogue::kindOf) !is FieldKind.Number) return store(fieldName, value)
+        val number = TypedFieldValues.normalizeNumber(value)
+        // The number input also reports mere cursor moves, which must not clear its error.
+        if (number != valueOf(fieldName)) store(fieldName, number)
+    }
+
+    override fun onOptionClicked(fieldName: String, option: String) {
+        val field = field(fieldName) ?: return
+        val current = valueOf(fieldName)
+        when (val kind = PatientFieldCatalogue.kindOf(field)) {
+            is FieldKind.MultipleChoice -> {
+                val ticked = TypedFieldValues.parseTicked(current)
+                val updated = if (option in ticked) ticked - option else ticked + option
+                store(fieldName, TypedFieldValues.joinTicked(kind.options, updated))
+            }
+            is FieldKind.SingleChoice -> if (option == current) onFieldCleared(fieldName) else store(fieldName, option)
+            is FieldKind.Choice, is FieldKind.Number, FieldKind.AutoDate, FieldKind.Date, FieldKind.Text -> Unit
+        }
+    }
+
+    override fun onFieldCleared(fieldName: String) {
+        if (fieldName in autoFilled || field(fieldName)?.required != false) return
+        store(fieldName, "")
+    }
+
+    private fun store(fieldName: String, value: String) {
         val updatedValues = _state.value.values + (fieldName to value)
         _state.value = _state.value.copy(
             values = updatedValues,

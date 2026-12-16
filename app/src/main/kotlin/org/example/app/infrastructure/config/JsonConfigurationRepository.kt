@@ -133,6 +133,14 @@ class JsonConfigurationRepository(
             when (w) {
                 is ConfigValidationWarning.InvalidShowIf ->
                     logger.warn { "question ${w.questionKey} (task ${w.taskTitleKey}, protocol ${w.protocolName}) has an invalid showIf rule; showing it unconditionally" }
+                is ConfigValidationWarning.UnknownFieldType ->
+                    logger.warn { "patient field ${w.fieldName} (protocol ${w.protocolName}) has unknown type '${w.type}'; showing a text field" }
+                is ConfigValidationWarning.NoUsableOptions ->
+                    logger.warn { "patient field ${w.fieldName} (protocol ${w.protocolName}) has no usable options; showing a text field" }
+                is ConfigValidationWarning.MalformedFieldSettings ->
+                    logger.warn { "patient field ${w.fieldName} (protocol ${w.protocolName}) has malformed type settings; showing a text field" }
+                is ConfigValidationWarning.InvalidFieldRegex ->
+                    logger.warn { "patient field ${w.fieldName} (protocol ${w.protocolName}) has an invalid regex; not checking its format" }
             }
         }
     }

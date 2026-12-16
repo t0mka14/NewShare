@@ -1,0 +1,2 @@
+patient-field-types (C): app/build/{generated/serverJson,resources/main,run/main/classpath/classes}/.../server.json -> {"serverBaseUrl":"http://localhost:10002"} after every one of the 4 starts
+recita-v1.0.6 (D): generateServerJson run first, then app started: app/build/... server.json -> {"serverBaseUrl":"http://localhost:10001"}

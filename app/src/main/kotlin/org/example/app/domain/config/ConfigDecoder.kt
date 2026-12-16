@@ -2,9 +2,13 @@ package org.example.app.domain.config
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
@@ -34,7 +38,7 @@ object ConfigDecoder {
     fun decode(rawJson: String): DecodeResult {
         val root = json.parseToJsonElement(rawJson).let { it as JsonObject }
         val warnings = mutableListOf<String>()
-        val normalizedRoot = normalizeTaskTypeAliases(root, warnings)
+        val normalizedRoot = normalizePatientFieldSettings(normalizeTaskTypeAliases(root, warnings))
         val config = json.decodeFromJsonElement<RemoteConfig>(normalizedRoot)
         return DecodeResult(config.copy(protocols = config.protocols.map { dedupeFields(it, warnings) }), warnings)
     }
@@ -75,6 +79,46 @@ object ConfigDecoder {
         )
         return JsonObject(root.toMutableMap().apply { put("protocols", newProtocols) })
     }
+
+    /**
+     * A wrongly shaped type setting must never cost the whole config. Such a field loses all its
+     * type settings and gets [PatientField.MALFORMED_TYPE], which is shown as plain text and which
+     * [ConfigValidator] warns about. A `null` setting counts as absent.
+     */
+    private fun normalizePatientFieldSettings(root: JsonObject): JsonObject {
+        val protocols = root["protocols"] as? JsonArray ?: return root
+        val newProtocols = protocols.map { protocolElement ->
+            val protocol = protocolElement as? JsonObject ?: return@map protocolElement
+            val fields = protocol["patientFields"] as? JsonArray ?: return@map protocolElement
+            val newFields = fields.map { if (it is JsonObject) normalizeFieldSettings(it) else it }
+            JsonObject(protocol + ("patientFields" to JsonArray(newFields)))
+        }
+        return JsonObject(root + ("protocols" to JsonArray(newProtocols)))
+    }
+
+    private fun normalizeFieldSettings(field: JsonObject): JsonObject {
+        val present = JsonObject(field.filterNot { (key, value) -> key in fieldSettingShapes && value is JsonNull })
+        val wellFormed = fieldSettingShapes.all { (key, hasShape) -> present[key]?.let(hasShape) ?: true }
+        if (wellFormed) return present
+        return JsonObject(present - fieldSettingShapes.keys + ("type" to JsonPrimitive(PatientField.MALFORMED_TYPE)))
+    }
+
+    private val fieldSettingShapes: Map<String, (JsonElement) -> Boolean> = mapOf(
+        "type" to ::isString,
+        "display" to ::isString,
+        "options" to { options ->
+            options is JsonArray && options.all { it is JsonObject && isString(it["value"]) && isString(it["labelKey"]) }
+        },
+        "min" to ::isNumber,
+        "max" to ::isNumber,
+        "decimals" to { it is JsonPrimitive && !it.isString && it.booleanOrNull != null },
+        "unit" to ::isString,
+    )
+
+    private fun isString(element: JsonElement?): Boolean = element is JsonPrimitive && element.isString
+
+    private fun isNumber(element: JsonElement): Boolean =
+        element is JsonPrimitive && !element.isString && element.doubleOrNull?.isFinite() == true
 
     private const val LEGACY_QUESTIONNAIRE_TYPE = "QUESTIONAIRE"
 }

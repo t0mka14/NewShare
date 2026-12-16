@@ -51,6 +51,23 @@ demand (`EligibleUploadsQuery`).
 
 What the uploaded ZIP contains, and the format of every file in it: [`upload_data.md`](upload_data.md).
 
+### `participant.json` values and typed fields (decision 71)
+
+`ParticipantRecord.fields` is still `Map<String, String>`; typed fields add no keys or versions.
+Stored per kind: `SINGLE_CHOICE` the option `value`; `MULTIPLE_CHOICE` the ticked values joined by
+`;` in `options` order (`TypedFieldValues.joinTicked`); `NUMBER` digits with an optional `-` and
+`.` (never a comma); `DATE` `yyyy-MM-dd`. An optional field never touched has no key, one taken
+back is `""`.
+
+Config side: `PatientField` gained `type`, `display`, `options` (`PatientFieldOption(value,
+labelKey)`), `min`, `max`, `decimals` (default false) and `unit`, all optional, so an old
+`config.json` decodes unchanged. `type` and `display` stay strings, so a future value cannot fail
+decoding. `ConfigDecoder` first rewrites a field whose settings have the wrong shape to
+`type: "(malformed)"` (a `null` setting counts as absent); `PatientFieldCatalogue.kindOf` then
+decides the control and turns every unusable case into text. `ConfigValidator` warns, never errors,
+for these cases (`UnknownFieldType`, `NoUsableOptions`, `MalformedFieldSettings`,
+`InvalidFieldRegex`). Rules and open cases: JSON spec §5.1.
+
 ## Timeline model (§8.3)
 
 Ten event types (`SESSION_RECORDING_STARTED` … `SESSION_RECORDING_STOPPED`). Each event:

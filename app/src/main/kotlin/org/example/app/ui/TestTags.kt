@@ -58,15 +58,27 @@ object TestTags {
         const val BACK_BUTTON = "patientInfo.backButton"
         const val ERROR_TEXT = "patientInfo.errorText"
 
-        /** One control per configured `PatientField.name` (text field, dropdown trigger or the
-         *  read-only date), e.g. `patientInfo.field.patient_code`. */
+        /** One control per configured `PatientField.name` (text, number or date input, dropdown
+         *  trigger, group of radio buttons or checkboxes), e.g. `patientInfo.field.patient_code`. */
         fun field(fieldName: String) = "patientInfo.field.$fieldName"
 
-        /** One option of a catalogue choice field's dropdown, e.g. `patientInfo.fieldOption.sex.male`. */
+        /** One radio button, checkbox or dropdown item, by stored value and not by label, e.g.
+         *  `patientInfo.fieldOption.sex.male`. The empty entry of an optional dropdown has the value "". */
         fun fieldOption(fieldName: String, option: String) = "patientInfo.fieldOption.$fieldName.$option"
 
         /** Validation error text for one configured field, child of [field]. */
         fun fieldError(fieldName: String) = "patientInfo.fieldError.$fieldName"
+
+        /** Clears the answer of an optional date field; shown only while it has one. */
+        fun fieldClear(fieldName: String) = "patientInfo.fieldClear.$fieldName"
+
+        /** Opens the calendar of a date field, as a click on the field itself does. */
+        fun fieldCalendar(fieldName: String) = "patientInfo.fieldCalendar.$fieldName"
+
+        /** The calendar dialog of a date field; only one can be open. */
+        const val DATE_DIALOG = "patientInfo.dateDialog"
+        const val DATE_CONFIRM_BUTTON = "patientInfo.dateDialog.confirmButton"
+        const val DATE_CANCEL_BUTTON = "patientInfo.dateDialog.cancelButton"
     }
 
     /** Calibration screen (§6.2 CALIBRATION task, mandatory before the first VOCAL task). */
