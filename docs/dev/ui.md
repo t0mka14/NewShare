@@ -127,6 +127,55 @@ to the main menu via `SessionContent`'s `onBackToMenu` (the session component's 
 the recorder). The device dropdown has no legacy counterpart and stays below the bar row
 (§8.5 requires device selection here).
 
+## Participant form (decision 71)
+
+`PatientInfoContent` lays out the fields; `PatientFieldInput` picks one control per field from
+`PatientFieldCatalogue.kindOf(field)` (never from `type` directly, so the fallback to text lives
+in one place).
+
+| Kind | Control | Events (`PatientInfoComponent`) |
+|---|---|---|
+| text | `OutlinedTextField`, shows `placeholder` | `onFieldChanged`, `onFieldFocusLost` |
+| `sex`, `education` | `RadioSelector`, no clearing | `onFieldChanged` |
+| `SINGLE_CHOICE` | `RadioSelector` or `DropdownSelector` (unknown `display` = radio) | `onOptionClicked` (the chosen radio again clears it), `onFieldCleared` |
+| `MULTIPLE_CHOICE` | `CheckboxSelector` | `onOptionClicked` toggles |
+| `NUMBER` | text field with the `unit` as trailing text | `onFieldChanged`, `onFieldFocusLost` |
+| `DATE` | `DateField` | `onFieldChanged`, `onFieldCleared` |
+
+- **`CheckboxSelector`** (`DropdownSelector.kt`) is `RadioSelector` with checkboxes: the same
+  label/tag contract, one `toggleable` row per item.
+- **Clearing** exists only for optional fields (`onFieldCleared` ignores required ones): an
+  optional dropdown gets an empty entry first (label `patientInfo.chooseOption`, tag value `""`), an
+  optional date a clear button.
+- **Number input** is normalised in the component (`TypedFieldValues.normalizeNumber`: trimmed,
+  comma to point); the field only keeps the cursor where the user left it.
+- **Option labels** are `localization.resolvePlain(option.labelKey)`; option tags use the stored
+  `value`, never the label.
+- **Test tags:** `field(name)` (the control, or the group of radios/checkboxes),
+  `fieldOption(name, value)`, `fieldError(name)`, `fieldClear(name)` (only while an optional date
+  has an answer), and `DATE_DIALOG`, `DATE_CONFIRM_BUTTON`, `DATE_CANCEL_BUTTON`.
+- **Error texts** are `patientInfo.error.*` (`notANumber`, `notAWholeNumber`, `outOfRange`,
+  `belowMin`, `aboveMax`, `date`), English and Czech; the range ones take `{min}` and `{max}`.
+
+### `DateField`
+
+A read-only `OutlinedTextField` showing the stored ISO date; click, Enter or Space opens a
+Material3 `DatePickerDialog` (years 1600..2999) with typed entry; Confirm is disabled while the
+typed date is incomplete or not a real date.
+
+- **The dialog changes the JVM default locale while it is open.** Material3's date picker takes
+  its month and weekday names and typed format from `Locale.getDefault()` and has no parameter
+  for them, so the app language would otherwise not apply. `DefaultLocaleOverride` sets it when
+  the dialog is remembered and restores the default and the DISPLAY and FORMAT categories when it
+  is forgotten or abandoned. Anything else reading the default locale in that time sees the
+  override; tests check that it is restored.
+- **English is `en-SE`, not `en-US`/`en-GB`,** so the typed format is `yyyy-MM-dd`, the same as
+  the stored one (the two big orders are easily mistaken for each other). Region also sets the
+  first weekday: without one the JVM starts weeks on Sunday. Czech is `cs-CZ`.
+- **The conversion is UTC only.** The picker counts a day as that day's midnight in UTC;
+  `isoDateToPickerMillis` and `pickerMillisToIsoDate` use `ZoneOffset.UTC` both ways. Any other
+  zone shifts the date by a day for some users. Tests run with several system zones.
+
 ## Add-a-screen checklist
 
 1. **Component** (`navigation/XyzComponent.kt`): interface with `state: Value<State>` + event

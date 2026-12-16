@@ -375,8 +375,9 @@ a separate local Settings switch, `AppSettings.enhancedEditor`), `indicatorType`
 Settings; decision 53), `useCalibration`,
 `protocols[]` and `strings{lang → {key → value}}`. Each protocol carries its own
 `patientFields[]` (participant-input field definitions — name, label key, help key,
-placeholder, regex, required), shown after the protocol is picked; catalogue names
-(`current_date`, `sex`, `education`) get app-side rendering (§13 decision 48). Clip names use
+placeholder, regex, required, and an optional `type` with its settings), shown after the protocol
+is picked; catalogue names (`current_date`, `sex`, `education`) get app-side rendering (§13
+decision 48), other fields the control of their `type` (decision 71). Clip names use
 `${field.<name>}` for entered values, sanitized to `[A-Za-z0-9_-]` (Windows/macOS-safe); the
 session folder and ZIP are labelled with the sanitized `patient_code` value.
 
@@ -1469,12 +1470,13 @@ Error taxonomy (normative, inlined from the old plan):
     alignment rows 6/7/7a/8).** `patientFields` moved from the config's top level into each
     `Protocol`; the patient info screen shows the picked protocol's fields (navigation was
     already picker → patient info). `PatientField` is `{name, labelKey, helpKey, placeholder,
-    regex, required}` — `useInFilename` is gone; a name repeated within one protocol keeps the
-    first occurrence with a decode warning (the web can emit one, a legacy id mapped onto the
+    regex, required}` (typed settings: decision 71) — `useInFilename` is gone; a name repeated
+    within one protocol keeps the first occurrence with a decode warning (the web can emit one, a legacy id mapped onto the
     catalogue). `PatientFieldCatalogue` owns the agreed names: `current_date` is pre-filled with
-    the clinic-local examination date and read-only, `sex`/`education` are dropdowns of the fixed
+    the clinic-local examination date and read-only, `sex`/`education` are radio buttons of the fixed
     options (stored as the raw option; labels are built-in `patientField.*` keys, overridable),
-    everything else is free text validated by `regex`. `RecordingsFileNameRenderer` substitutes
+    everything else is free text validated by `regex` (or, since decision 71, the control of its
+    `type`). `RecordingsFileNameRenderer` substitutes
     `${field.<name>}` with the sanitized value (empty if unfilled) and no longer knows
     `${patientCode}`; `ConfigValidator` rejects a `${field.x}` that names no field of that
     protocol (`UnknownTemplateField`). Processing reads the values from `participant.json`
@@ -1572,7 +1574,7 @@ Error taxonomy (normative, inlined from the old plan):
     not modelled. Needs the web's mapping layer to emit the key and its strings.
 
 56. **Patient-info fields are checked when they lose focus (2026-10-10).** Besides the full
-    check on Continue, leaving a text field (`PatientInfoComponent.onFieldFocusLost`) checks
+    check on Continue, leaving a text or number field (`PatientInfoComponent.onFieldFocusLost`) checks
     that field and shows its format errors; a "required" error shows there only once Continue
     has been tried, so tabbing through an empty form stays clean. Editing a field clears its
     errors until the next check, so nothing flickers while typing. The Continue button keeps
@@ -1809,6 +1811,34 @@ Error taxonomy (normative, inlined from the old plan):
       (no fill even if held); the clinician must release and press again.
     - Aborted holds are not logged; the timeline and its schema are unchanged. START and STOP
       behave as before. UI-only: `TaskComponent.onRepeat` and the state machine are untouched.
+71. **Typed participant fields (2026-12-16, `docs/SPEC-patient-field-types.md`, JSON spec §5.1).**
+    A field outside the catalogue can be `SINGLE_CHOICE` (radio buttons or dropdown),
+    `MULTIPLE_CHOICE` (checkboxes), `NUMBER` or `DATE`, so examiners pick values instead of typing
+    codes. Stored values are the contract's: the option `value`, the ticked values joined by `;`,
+    a number with `.`, `yyyy-MM-dd`. Decisions:
+    - **Unusable settings fall back to text, never to a rejected config.** An unknown `type`,
+      unusable options (one bad one is enough: hiding it would make its answer impossible to enter,
+      which the text field still accepts), wrongly shaped settings, or number limits nobody can
+      satisfy (a required field would block the protocol) give a text field and a logged warning.
+      An invalid `regex` is no longer a crash: no pattern check, a warning. Why: one badly
+      configured field must not stop a site examining; the config is the web's, not the examiner's
+      to fix.
+    - **Optional answers can be taken back.** Clicking the chosen radio again clears it, an
+      optional dropdown has an empty entry, a date has a clear button (`fieldClear(name)`);
+      required fields offer none. Catalogue `sex` and `education` are unchanged. Why: a mis-click
+      on an optional question could otherwise never be undone.
+    - **Unanswered optional fields: absent if never touched, `""` if cleared.** The same as text
+      fields, which already behaved so; consumers must accept both.
+    - **Date: a read-only field that opens a calendar dialog** with year selection and typed entry.
+      The field always shows the stored ISO `yyyy-MM-dd`. Typed entry in the dialog is
+      `yyyy-MM-dd` in English (calendar locale `en-SE`; the US and British orders are easily
+      mistaken for each other) and the Czech order in Czech. A plain text box would need a
+      `yyyy-MM-dd` hint, which the test plan (A2) forbids the field to show.
+    - **Number: a typed comma becomes a point at once,** and outer spaces are dropped, so the form
+      shows exactly what is stored. Error messages are English and Czech.
+    - **`type` is ignored on catalogue names** (`current_date`, `sex`, `education`,
+      `patient_code`), and with a supported type `regex` and `placeholder` are ignored too: they
+      only serve older apps that show text.
 
 **Still open:**
 
