@@ -2,16 +2,20 @@ package org.example.app.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDropUp
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -41,11 +45,14 @@ fun <T> DropdownSelector(
     modifier: Modifier = Modifier,
     /** Called each time the menu opens (e.g. to rescan a hot-pluggable list). */
     onExpanded: () -> Unit = {},
+    /** Vertical padding separates items whose labels wrap onto several lines. */
+    itemPadding: PaddingValues = MenuDefaults.DropdownMenuItemContentPadding,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         OutlinedButton(onClick = { expanded = true; onExpanded() }, modifier = Modifier.testTag(triggerTag)) {
-            Text(selectedLabel)
+            // The weight keeps the arrow visible next to a label that wraps.
+            Text(selectedLabel, modifier = Modifier.weight(1f, fill = false))
             Icon(if (expanded) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown, contentDescription = null)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -57,6 +64,7 @@ fun <T> DropdownSelector(
                         onSelected(item)
                     },
                     enabled = itemEnabled(item),
+                    contentPadding = itemPadding,
                     modifier = Modifier.testTag(itemTag(item)),
                 )
             }
@@ -91,6 +99,31 @@ fun <T> RadioSelector(
                     .testTag(itemTag(item)),
             ) {
                 RadioButton(selected = item == selected, onClick = null, enabled = itemEnabled(item))
+                Text(itemLabel(item), modifier = Modifier.padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 4.dp))
+            }
+        }
+    }
+}
+
+/** [RadioSelector] for several answers: same layout and label/tag contract, with checkboxes. */
+@Composable
+fun <T> CheckboxSelector(
+    checked: Set<T>,
+    items: List<T>,
+    itemLabel: (T) -> String,
+    itemTag: (T) -> String,
+    onToggled: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(modifier = modifier) {
+        items.forEach { item ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .toggleable(value = item in checked, role = Role.Checkbox, onValueChange = { onToggled(item) })
+                    .testTag(itemTag(item)),
+            ) {
+                Checkbox(checked = item in checked, onCheckedChange = null)
                 Text(itemLabel(item), modifier = Modifier.padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 4.dp))
             }
         }

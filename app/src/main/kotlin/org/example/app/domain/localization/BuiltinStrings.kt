@@ -225,9 +225,16 @@ object BuiltinStrings {
         "patientInfo.error.required" to "This field is required.",
         "patientInfo.error.pattern" to "Please check the format of this field.",
         "patientInfo.error.option" to "Please choose one of the options.",
+        "patientInfo.error.notANumber" to "Please enter a number.",
+        "patientInfo.error.notAWholeNumber" to "Please enter a whole number.",
+        "patientInfo.error.outOfRange" to "The value must be between {min} and {max}.",
+        "patientInfo.error.belowMin" to "The value must be at least {min}.",
+        "patientInfo.error.aboveMax" to "The value must be at most {max}.",
+        "patientInfo.error.date" to "Please enter a valid date.",
         "patientInfo.error.summary" to "Please check the highlighted fields.",
         // Label of a choice field's dropdown before anything is selected.
         "patientInfo.chooseOption" to "Choose…",
+        "patientInfo.clearDate" to "Clear date",
 
         // Option labels of the identifier catalogue's choice fields (config alignment row 7a; the
         // web sends no options). Stored values are the raw options; see PatientFieldCatalogue.
@@ -485,8 +492,15 @@ object BuiltinStrings {
         "patientInfo.error.required" to "Toto pole je povinné.",
         "patientInfo.error.pattern" to "Zkontrolujte prosím formát tohoto pole.",
         "patientInfo.error.option" to "Vyberte prosím jednu z možností.",
+        "patientInfo.error.notANumber" to "Zadejte prosím číslo.",
+        "patientInfo.error.notAWholeNumber" to "Zadejte prosím celé číslo.",
+        "patientInfo.error.outOfRange" to "Hodnota musí být v rozmezí od {min} do {max}.",
+        "patientInfo.error.belowMin" to "Hodnota musí být alespoň {min}.",
+        "patientInfo.error.aboveMax" to "Hodnota může být nejvýše {max}.",
+        "patientInfo.error.date" to "Zadejte prosím platné datum.",
         "patientInfo.error.summary" to "Zkontrolujte prosím zvýrazněná pole.",
         "patientInfo.chooseOption" to "Vyberte…",
+        "patientInfo.clearDate" to "Vymazat datum",
 
         "patientField.sex.male" to "Muž",
         "patientField.sex.female" to "Žena",

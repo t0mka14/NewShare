@@ -3,6 +3,7 @@ package org.example.app.navigation
 import com.arkivanov.decompose.DefaultComponentContext
 import com.arkivanov.essenty.lifecycle.LifecycleRegistry
 import org.example.app.domain.config.PatientField
+import org.example.app.domain.config.PatientFieldOption
 import org.example.app.domain.participant.FieldValidationError
 import org.example.app.domain.participant.ValidateParticipantInfoUseCase
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -139,5 +140,126 @@ class PatientInfoComponentTest {
         h.component.onFieldChanged("sex", "female")
         h.component.onContinue()
         assertEquals(mapOf("sex" to "female"), h.validatedValues)
+    }
+
+    private val hands = listOf(PatientFieldOption("left", "o.left"), PatientFieldOption("right", "o.right"))
+    private val symptoms = listOf("tremor", "rigidity", "bradykinesia").map { PatientFieldOption(it, "o.$it") }
+
+    private fun Harness.stored(field: String) = component.state.value.values[field]
+    private fun Harness.errors(field: String) = component.state.value.errors[field]
+
+    private fun singleChoice(required: Boolean) =
+        PatientField("hand", "f.hand", required = required, type = PatientField.SINGLE_CHOICE, options = hands)
+
+    private fun number(required: Boolean = false, decimals: Boolean = true) = PatientField(
+        "weight", "f.weight", required = required, type = PatientField.NUMBER, min = 30.0, max = 250.0, decimals = decimals,
+    )
+
+    @Test
+    fun `clicking the chosen radio button of an optional field again takes the answer back`() {
+        val h = Harness(listOf(singleChoice(required = false)))
+        h.component.onOptionClicked("hand", "left")
+        h.component.onOptionClicked("hand", "right")
+        assertEquals("right", h.stored("hand"))
+
+        h.component.onOptionClicked("hand", "right")
+        assertEquals("", h.stored("hand"))
+
+        h.component.onContinue()
+        assertEquals(mapOf("hand" to ""), h.validatedValues)
+    }
+
+    @Test
+    fun `a required answer cannot be taken back`() {
+        val h = Harness(listOf(singleChoice(required = true), PatientField("day", "f.day", required = true, type = PatientField.DATE)))
+        h.component.onOptionClicked("hand", "left")
+        h.component.onOptionClicked("hand", "left")
+        h.component.onFieldCleared("hand")
+        h.component.onFieldChanged("day", "2020-01-31")
+        h.component.onFieldCleared("day")
+
+        assertEquals(mapOf("hand" to "left", "day" to "2020-01-31"), h.component.state.value.values)
+    }
+
+    @Test
+    fun `clearing an optional field stores a blank and removes its error`() {
+        val h = Harness(listOf(PatientField("day", "f.day", type = PatientField.DATE)))
+        h.component.onFieldChanged("day", "2023-02-29")
+        h.component.onContinue()
+        assertEquals(listOf(FieldValidationError.InvalidDate("day")), h.errors("day"))
+
+        h.component.onFieldCleared("day")
+        assertEquals("", h.stored("day"))
+        assertEquals(null, h.errors("day"))
+    }
+
+    @Test
+    fun `ticked options are stored in config order, whatever the click order`() {
+        val h = Harness(listOf(PatientField("symptoms", "f", type = PatientField.MULTIPLE_CHOICE, options = symptoms)))
+        listOf("bradykinesia", "tremor", "rigidity").forEach { h.component.onOptionClicked("symptoms", it) }
+        assertEquals("tremor;rigidity;bradykinesia", h.stored("symptoms"))
+
+        h.component.onOptionClicked("symptoms", "rigidity")
+        assertEquals("tremor;bradykinesia", h.stored("symptoms"))
+
+        listOf("tremor", "bradykinesia").forEach { h.component.onOptionClicked("symptoms", it) }
+        assertEquals("", h.stored("symptoms"))
+    }
+
+    @Test
+    fun `a required multiple choice needs one ticked option`() {
+        val h = Harness(
+            listOf(PatientField("symptoms", "f", required = true, type = PatientField.MULTIPLE_CHOICE, options = symptoms)),
+        )
+        h.component.onOptionClicked("symptoms", "tremor")
+        h.component.onOptionClicked("symptoms", "tremor")
+        h.component.onContinue()
+        assertEquals(listOf(FieldValidationError.Required("symptoms")), h.errors("symptoms"))
+        assertEquals(null, h.validatedValues)
+    }
+
+    @Test
+    fun `a typed decimal comma is stored as a point at once`() {
+        val h = Harness(listOf(number()))
+        h.component.onFieldChanged("weight", "72,")
+        assertEquals("72.", h.stored("weight"))
+        h.component.onFieldChanged("weight", "72,5 ")
+        assertEquals("72.5", h.stored("weight"))
+
+        h.component.onContinue()
+        assertEquals(mapOf("weight" to "72.5"), h.validatedValues)
+    }
+
+    @Test
+    fun `a comma in a text field stays a comma`() {
+        val h = Harness(listOf(PatientField("notes", "f")))
+        h.component.onFieldChanged("notes", "a, b")
+        assertEquals("a, b", h.stored("notes"))
+    }
+
+    @Test
+    fun `a number error shows on focus loss, survives a cursor move and disappears on edit`() {
+        val h = Harness(listOf(number()))
+        h.component.onFieldChanged("weight", "10")
+        assertEquals(null, h.errors("weight")) // nothing while typing
+
+        h.component.onFieldFocusLost("weight")
+        assertEquals(listOf(FieldValidationError.OutOfRange("weight", "30", "250")), h.errors("weight"))
+
+        h.component.onFieldChanged("weight", "10") // same text: the cursor moved
+        assertEquals(listOf(FieldValidationError.OutOfRange("weight", "30", "250")), h.errors("weight"))
+
+        h.component.onFieldChanged("weight", "1")
+        assertEquals(null, h.errors("weight"))
+    }
+
+    @Test
+    fun `an empty required number shows Required only after Continue`() {
+        val h = Harness(listOf(number(required = true)))
+        h.component.onFieldFocusLost("weight")
+        assertEquals(null, h.errors("weight"))
+
+        h.component.onContinue()
+        assertEquals(listOf(FieldValidationError.Required("weight")), h.errors("weight"))
     }
 }
