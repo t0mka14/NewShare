@@ -1,0 +1,13 @@
+{
+  "run19": {
+    "studyId": 3,
+    "clinicId": 3,
+    "studyName": "E2E 1216 Field types study",
+    "clinicName": "E2E 1216 Clinic A",
+    "protocolName": "E2E 1216 Field types",
+    "patientCodePrefix": "E2E1216-FT",
+    "secretsKey": "E2E-1216-Clinic-A",
+    "protocolId": 18,
+    "protocolVersion": 2
+  }
+}

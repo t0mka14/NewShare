@@ -1,6 +1,15 @@
 # End-to-end test plan: web → desktop app → server
 
-Version 1.2, 2026-10-28
+Version 1.3, 2026-12-16
+
+Changes since 1.2:
+
+- New run 19, typed participant fields (web editor, app, upload, an older app build), with scripts in
+  `scripts/run-19/` that work on Linux and Windows. It is the first run written for a Linux desktop
+  (KDE, Wayland) and a local server: its section says how to build, where the data goes and how to
+  get a virtual microphone. Runs 12 to 18 are documented in their `scripts/run-NN/` folders.
+- Shared module `scripts/common/state.py` (context and secrets files, login, redaction).
+- §8 has a row for typed participant fields.
 
 Changes since 1.1 (from the 2026-10-26/28 run, see [`findings.md`](findings.md)):
 
@@ -786,6 +795,133 @@ throw-away study that is archived at the end, never deleted.
 
 Report: a table of the criteria with `pass`, `not covered` (with the reason) or a finding ID.
 
+### Run 19: Typed participant fields
+
+Spec: `docs/SPEC-patient-field-types.md` in this repo; the web repo's `docs/custom_field_types/` (`02_desktop_brief.md`, and
+`03_desktop_e2e_test_plan.md`, whose parts C and D this run carries out). Scripts: `scripts/run-19/README.md`.
+It checks that the app shows the typed fields the web editor defines (single choice, multiple choice, number, date), stores
+the right values, puts them in the clip name, uploads them, and that the last release without support still works.
+
+Precondition:
+
+- The server runs web commit `4e734d8` or later. The local container (`tp-local`) does: `http://localhost:10001`, logins in §2.
+  Use only this server, never malenia. Master login works.
+- Run 19 does not need runs 01 to 18, but it needs its own clinic: `scripts/run-19/a0_setup.py` creates it.
+- The branch under test is built from this worktree (`patient-field-types`), see "Linux set-up" below.
+
+#### Linux set-up (KDE, Wayland)
+
+The rest of the plan was written for a Windows VM. For this run on Linux:
+
+1. **Server URL: build for the test server.** The default in `gradle.properties` (`serverBaseUrl`) is **PRODUCTION**
+   (`https://malenia.feld.cvut.cz/koubic`). Every Gradle start of the app must say
+   `-PserverBaseUrl=http://localhost:10002`, for example
+   `./gradlew -PserverBaseUrl=http://localhost:10002 :app:hotRun --mainClass=org.example.app.MainKt --auto`
+   Port 10002 is `$PY $R19/relay.py`, which forwards to the server on 10001. Keep it running in the background for all of part C;
+   stopping it takes the server away from the app in C8. The scripts talk to 10001 directly.
+   (and the same flag when the MCP server starts Gradle). Check the baked value before every start:
+   `find app/build -name server.json | xargs cat` must show `localhost:10002`. Another Gradle run without the flag
+   (a test run, a hot-reload recompile started elsewhere) writes the production URL back; check again. If the app was built for
+   production, stop: it must not receive the clinic token.
+2. **A data dir of its own.** The app keeps everything in `<working directory>/data` (`DefaultAppDirectories`); under `hotRun`
+   the working directory is the `app/` folder of the checkout that runs it. So run from the worktree
+   (`.claude/worktrees/patient-field-types`), whose `app/data/` is new and separate from the user's own `app/data/` in the main
+   checkout. Never start the app from the main checkout for this run. §3.3 (moving `app/data` away) is then not needed. Check
+   `pwd` and that `app/data/sessions` holds no sessions you did not make. Log files are in `app/data/logs/`.
+   The old build of part D gets its own worktree, so its own `app/data/` (D set-up below).
+3. **Site token.** The token of the run's clinic is in the secrets file. Write it with
+   `set_site_token.py --data-dir <worktree>/app/data` while the app is stopped (it never prints it), or type it in Settings through the
+   MCP `type_text`. Typing under Wayland has not been checked: use the script if typing fails and say so in the report.
+4. **Virtual microphone.** `scripts/run-19/mic.sh up` creates a PipeWire source "E2E Virtual Mic" and makes it the default
+   microphone until `mic.sh down` (this changes the desktop's microphone meanwhile). Java Sound lists the ALSA devices and
+   `[default]`; choose `[default]` in Settings if the app shows a picker. `mic.sh gain 300`, then play a 220 Hz tone
+   (`mic.sh tone 220 60 &`) or a speech file (`mic.sh loop speech.wav &`); `mic.sh check` should show a mean above −40 dB. Whether the
+   app really captures from it is checked in C4 (a clip with sound, `ffprobe`/`ffmpeg volumedetect` on the clip); a silent mic is not
+   detected by the app (F-117). The mic is needed only for C4 and the second session of C6.
+5. **Screenshots.** App window: MCP `take_screenshot` with `save_to` in the run's `screenshots/`. If it returns a wrong or empty
+   picture on Wayland, use `spectacle -b -n -a -o <file>` (active window) and say so. Web pages: the scripts save them.
+6. **Python.** A venv with Playwright and Chromium (README of the scripts), `. scripts/run-19/env.sh` from the repo root, one login:
+   `E2E_PASSWORD=<§2> $PY $R19/login.py`. Fix `E2E_MMDD` once for the whole run (all names carry it).
+7. **App clicks** stay runner steps through the compose-hot-reload MCP (`click`, `type_text`, `get_semantic_tree`, `take_screenshot`).
+   Use the semantic tree for the tags of the fields (`patientInfo` tags, field names as in the table below), and for values that
+   screenshots show poorly. Window size 1000×820 as in §3.4.
+
+#### Web set-up (steps 1 to 4 of the web plan, §5.1)
+
+Run, in order, from the repo root with `env.sh` sourced:
+
+1. `$PY $R19/a0_setup.py`: study "E2E <MMDD> Field types study", clinic "E2E <MMDD> Clinic A", assignment; ids to the
+   context file, the clinic token to the secrets file (`<token:E2E-<MMDD>-Clinic-A>` in reports).
+2. `$PY $R19/a1_create_protocol.py`: protocol "E2E <MMDD> Field types" built in the web editor: one phonation task, Participant code
+   (required), and the custom fields below, with the file name template
+   `${field.patient_code}_${field.handedness}_${field.updrs}_${field.diagnosis_date}_${taskIndex}_${task.subtype}_Rep${repetition}`.
+   Then `$PY $R19/a2_add_czech.py` (Czech variant, for C9). 📷 The identifiers dialog with its preview and the file name dialog
+   (the script saves `A1-identifiers-dialog`, `A1-identifiers-preview`, `A1-file-name-dialog`). If the protocol already exists, retake
+   the pictures with `E2E_SAVE=0 $PY $R19/a1_create_protocol.py`; that saves nothing.
+3. `$PY $R19/a3_site_config.py base <logs>/site-config-base.json`. Check: every field has its `type`, the order, labels, option
+   codes, limits and template are as below, and **the code of "Třes" is `tres`** (all lines `ok`).
+
+   | Name | Label | Type | Required | Settings |
+   |---|---|---|---|---|
+   | `patient_code` | Participant code | catalogue text | yes | no `type` key |
+   | `handedness` | Handedness | `SINGLE_CHOICE`, `RADIO` | yes | Left-handed `left`, Right-handed `right` |
+   | `diagnosis` | Diagnosis | `SINGLE_CHOICE`, `DROPDOWN` | no | Parkinson's disease `PD`, Healthy control `HC` |
+   | `symptoms` | Symptoms | `MULTIPLE_CHOICE` | no | Třes `tres`, Rigidity `rigidity`, Bradykinesia `bradykinesia` |
+   | `weight` | Weight | `NUMBER` | no | 30.5 to 250, decimals, `kg` |
+   | `updrs` | MDS-UPDRS III | `NUMBER` | no | 0 to 132, whole numbers |
+   | `diagnosis_date` | Date of diagnosis | `DATE` | no | none |
+
+4. Start the app (config is fetched at start; after the token is set it also refreshes from Settings, as in run 02). In the web
+   Admin, **Devices** shows the computer under the E2E clinic once it has fetched the config.
+
+Patient codes are `E2E<MMDD>-FT-<n>`; the session folder is `app/data/sessions/<date>_<code>_<sessionId>`.
+
+#### Part C: with the real server
+
+| # | Step | Expected |
+|---|---|---|
+| C1 | Refresh the config in the app, pick the protocol and open the participant form. 📷 form (top and, after scrolling, the rest) | The same fields, order, labels and controls as the web preview (A1 picture): radios for Handedness, a dropdown for Diagnosis, three checkboxes, Weight with `kg`, MDS-UPDRS III, a date control. No hint text such as `left / right`, `30.5 – 250 kg` or `yyyy-MM-dd`. Styling may differ |
+| C2 | Press Continue on the empty form. 📷 | Errors on Participant code and Handedness only; no session folder |
+| C3 | Enter `E2E<MMDD>-FT-1`, Left-handed, Parkinson's disease, Třes and Bradykinesia, weight `72,5`, MDS-UPDRS III `32`, date 31 January 2020. Continue. 📷 the filled form before Continue | The session starts. `check_session.py <folder> c3 --n 1`: `participant.json` has `left`, `PD`, `tres;bradykinesia`, `72.5`, `32`, `2020-01-31`, all strings, nothing else. Run `check_session.py` after C4 as well: the clip is not there yet at this point |
+| C4 | Calibrate, record one take (Start, wait, Stop), finish the protocol, process, as run 03 steps 3 to 11 (leave the editor unchanged). 📷 result | Clip named `E2E<MMDD>-FT-1_left_32_2020-01-31_0_PHONATION_Rep1.wav` (`check_session.py` again, now the clip checks pass). The clip has sound (`ffmpeg -i <clip> -af volumedetect -f null -`, mean above −60 dB) |
+| C5 | Upload (Main → Upload). Then `check_upload.py <sessionId> c3 --n 1`. 📷 the two web pictures it saves (`C5-before-show`, `C5-after-show`) | Status valid. Before **Show values** only the participant code is visible, every other value is masked (API: `null`). After it the values equal C3 as codes (`left`, `PD`, `tres;bradykinesia`, `72.5`, `32`, `2020-01-31`). The web labels the rows by field name, not by the protocol's label (observed, not a finding) |
+| C6 | `$PY $R19/c67_edit_protocol.py c6`, then `a3_site_config.py c6` (all `ok`). 📷 the dialog it saves. Refresh the config in the app, start a second session `E2E<MMDD>-FT-2`, choose the first Handedness option. 📷 form | The app shows "Left hand". The second session stores `left` (`check_session.py <folder> c6 --n 2`). Record and process it (C4 steps) if time allows; the clip then starts `E2E<MMDD>-FT-2_left_` |
+| C7 | `$PY $R19/c67_edit_protocol.py c7`, then `a3_site_config.py c7`. Refresh the config in the app, open the form. 📷 the opened Diagnosis dropdown | The dropdown has Parkinson's disease and Multiple system atrophy, no Healthy control. Session 1's `participant.json` is unchanged (`check_session.py` on it again, c3 passes) |
+| C8 | Stop the app, stop `relay.py` (the server itself keeps running), check that `curl http://localhost:10002/` fails, start the app and open the form. 📷 | The same controls from the cached config (C7 state). Start `relay.py` again afterwards |
+| C9 | `relay.py` running again. Switch the app language to Czech, open the form. 📷 | Custom labels and option labels are unchanged (the web has one text for all languages; the script `a3` already checked that cs strings equal en). The app's own texts are Czech: errors (press Continue on the empty form), the empty dropdown entry, Continue and Back buttons |
+| C10 | Start a protocol saved before this feature: the demo clinic Paris of the local server has one (token in §2): `set_site_token.py --data-dir <app data> --paris --drop-installation-id` (app stopped; the dropped id makes the app register again, since a computer stays bound to the first clinic it contacted), then restart. Put the E2E clinic back afterwards with `set_site_token.py --drop-installation-id` | The form looks and behaves as before: text fields with their placeholders and patterns, the catalogue controls. Compare with an older screenshot (run 03) |
+
+Order: C1 to C5 on the base protocol, then C6, C7. C8 and C9 follow C7. C10 last in part C. Session 1 stays as the data for D.
+
+#### Part D: the last release without support (v1.0.6)
+
+Clinics update at different times, so a build without the feature must stay usable.
+
+Set-up (once, app stopped; this is a second app, so stop the C build first: the two share no data but would share the screen and the microphone):
+
+1. `git worktree add ../recita-v1.0.6 v1.0.6` (outside this worktree; the tag exists). Do not change files in it.
+2. In it: `./gradlew -PserverBaseUrl=http://localhost:10001 :app:hotRun --mainClass=org.example.app.MainKt --auto` (no relay needed, so port 10001 here; check `server.json` the same way). Its `app/data/` is its own.
+3. `set_site_token.py --data-dir ../recita-v1.0.6/app/data` with the run's clinic. Note the version in the window title in the report.
+4. The protocol is the one of part C **as it was left after C7**; Handedness is still `left`/`right`, so the D inputs below stay valid. Weight 30.5 to 250 is not enforced by this build.
+
+| # | Step | Expected |
+|---|---|---|
+| D1 | Start the old build, refresh the config, open the form. 📷 | The config loads. Every custom field is a text box with a hint such as `left / right`, `tres;rigidity;bradykinesia`, `30.5 – 250 kg`, `yyyy-MM-dd` |
+| D2 | Enter `Left-handed` in Handedness (rest valid) and Continue | Refused by the fallback pattern |
+| D3 | Enter `E2E<MMDD>-FT-3`, `left`, `tres;bradykinesia`, `72.5`, `32`, `2020-01-31`. Continue. `check_session.py <folder> c3 --n 3` | Accepted; the stored values are the same as in C3 (`diagnosis` left empty or `PD`: pass `--expect diagnosis=…` as entered) |
+| D4 | Enter `500` in Weight | Accepted. Known limit: the fallback cannot check min and max |
+| D5 | Enter `72,5` in Weight | Refused; old builds need a decimal point |
+
+(After C7, `PD` stays a valid Diagnosis code, so entering `PD` works; `HC` no longer does and is refused: that is the web's change, not a defect.)
+The D3 session may be recorded and uploaded as well; if so run `check_upload.py` for it too.
+
+After the run: `mic.sh down`, stop both apps, remove the worktree only if the user agrees (`git worktree remove ../recita-v1.0.6`), and
+leave the server data (§7). The scripts' self-test session and the scratch protocols "E2E 0001" and "E2E 0002" that the script author
+made on the local server are not part of the run; ignore them.
+
+Report: a table of C1 to C10 and D1 to D5 with pass or a finding, the build commit and the old tag, the `server.json` check, the list of
+screenshots, what could not be done (typing, microphone) and why. Context file: `run19` ids, the session ids and patient codes.
+
 ### Run 10: Cleanup check and summary (orchestrator)
 
 1. Compare `findings.md` against the reports: every finding has a screenshot or a reason why
@@ -822,4 +958,5 @@ Report: a table of the criteria with `pass`, `not covered` (with the reason) or 
 | Errors: mic denied, camera loss, network, crash recovery, device loss | 05, 08, 13 | A real microphone unplug. On the VM, disabling the `CABLE Output` endpoint does not reach an open line (F-131) and the VB-Audio driver can't be disabled while in use; stopping the Windows Audio service for 15 s (`Stop-Service Audiosrv -Force; Start-Sleep 15; Start-Service Audiosrv`, elevated) does cause an interruption (run 13). No camera at start, unless the user approves unregistering the OBS virtual camera (05.7, F-030). A completely silent microphone is not detected (F-117). |
 | Window sizes, layout, live resize | 09 | Display scaling unless the user sets it up; macOS |
 | Audit log (reveals, edits, downloads) | — | No API or UI shows it (F-044); needs database access |
+| Typed participant fields (single and multiple choice, number, date): web editor, config, form, stored values, clip name, upload, "Show values", an app build without support | 19 (parts C and D) | Value entry rules in depth (limits, comma, leap days, long option lists: automated tests, test plan parts A and B). Linux: a real microphone; the virtual mic is a PipeWire source |
 | Auto-updater | — | Out of scope for this plan |
