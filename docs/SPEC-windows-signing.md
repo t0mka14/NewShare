@@ -38,10 +38,12 @@ Signing command:
 - The dlib comes from the NuGet package `Microsoft.ArtifactSigning.Client`, pinned to a version with a checksum.
 - The dlib authenticates through DefaultAzureCredential. It picks up the Azure CLI login that `azure/login` (OIDC) leaves behind.
 
+**CI runs Gradle twice.** The first call builds and tests, unsigned. After `azure/login`, a second `-PwinSign=true` call reuses the up-to-date native-image and jlink outputs, signs the files, and rebuilds the zips, manifest and checksums. The GitHub OIDC token that `azure/login` exchanges lasts only minutes (AADSTS700024), so signing must start right after the login, not after a 30-minute build. CI also fetches the code-signing access token straight after the login.
+
 *Rejected:* `azure/artifact-signing-action` as a separate step.
 - `recita.exe` is built and zipped in the same Gradle call, so the step would have to sit in the middle of it.
 - Signing the native-image output in place would change that task's output, and Gradle would rebuild it.
-- Splitting the job into two Gradle calls adds more complexity than calling `signtool` from Gradle.
+- The action would still need a second packaging pass; calling `signtool` from Gradle keeps every packaging rule in one place.
 
 ## Acceptance criteria
 1. In a CI Windows build with signing configured, `signtool verify /pa /v` passes for:
@@ -52,7 +54,7 @@ Signing command:
 3. Without the Azure config and without `WINDOWS_SIGNING_REQUIRED`, the job is green and unsigned, and the log says "Windows signing: off".
    With `WINDOWS_SIGNING_REQUIRED=true` and no config, or with a signing error, the job fails.
 4. No secret value appears in the repository or the logs.
-   - Secrets hold only `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`.
+   - Secrets hold only `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` (azure/login runs with `allow-no-subscriptions`).
    - The windows job gets `id-token: write` only for itself, and runs in environment `windows-signing`.
 5. The manifest, `installed.json` and the `.sha256` sidecars are computed from the signed files, so the checksums match what is served.
    - `release.sh --from-github` passes on a signed draft release.
@@ -72,7 +74,7 @@ Signing command:
 - A3. **Existing installs keep their unsigned `recita.exe`.** The updater manifest only ships `app`, `runtime` and `ffmpeg`, never the launcher, so only new installs get the signed launcher. That is acceptable, because SmartScreen only checks downloaded (MOTW) files.
 - A4. The `ffmpeg-windows-x86_64.zip` checksum changes once, so every client re-downloads ffmpeg once (about 30 MB).
 - A5. Cost: the Basic plan (about $9.99/month, 5,000 signatures) covers us. That's 2 files per build.
-- A6. The windows-latest runner has the .NET 8 runtime the dlib needs. We install it explicitly if not.
+- A6. The dlib (Microsoft.ArtifactSigning.Client 1.0.147 or later) needs the **.NET 10** runtime. The windows-latest image ships it, and CI checks that it is there rather than installing it.
 
 ## Increments
 1. **Azure and GitHub setup.** The user does this from a checklist that I write.

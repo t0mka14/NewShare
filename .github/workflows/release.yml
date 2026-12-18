@@ -74,9 +74,41 @@ jobs:
     needs: meta
     runs-on: windows-latest
     timeout-minutes: 90
+    # Azure trusts only jobs in this environment (federated credential subject
+    # repo:t0mka14/NewShare:environment:windows-signing), and the AZURE_* secrets live on it.
+    # deployment: false uses its secrets without a deployment record per build. Its branch and tag
+    # policy still decides which refs may run this job at all, signed or not:
+    # docs/dev/windows-signing-setup.md.
+    environment:
+      name: windows-signing
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write   # the GitHub OIDC token that azure/login exchanges for an Azure CLI login
     env:
+      # Secrets cannot appear in `if:` conditions, so the steps test this presence flag instead.
+      # 'true' only when all three IDs are set; without them the build is unsigned, as before.
+      HAS_WIN_SIGNING: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' }}
+      # The text the signer certificate's subject must contain (e.g. the CN of the Recita1 profile).
+      WIN_SIGN_SUBJECT: ${{ vars.WINDOWS_SIGN_SUBJECT }}
       V: ${{ needs.meta.outputs.version }}
     steps:
+      # Set the repository variable WINDOWS_SIGNING_REQUIRED=true once a signed build is proven, so
+      # missing Azure config fails the build instead of shipping an unsigned recita.exe.
+      - name: Check signing configuration
+        shell: bash
+        env:
+          SIGNING_REQUIRED: ${{ vars.WINDOWS_SIGNING_REQUIRED }}
+        run: |
+          if [[ "$SIGNING_REQUIRED" == "true" && "$HAS_WIN_SIGNING" != "true" ]]; then
+            echo "::error::WINDOWS_SIGNING_REQUIRED is true but the AZURE_* secrets of environment windows-signing are missing; refusing to build unsigned"; exit 1
+          fi
+          # Without a subject the check would accept any valid signature, e.g. another profile's.
+          if [[ "$HAS_WIN_SIGNING" == "true" && -z "${WIN_SIGN_SUBJECT//[[:space:]]/}" ]]; then
+            echo "::error::the AZURE_* secrets are set but the repository variable WINDOWS_SIGN_SUBJECT is not; the signer cannot be checked"; exit 1
+          fi
+          if [[ "$HAS_WIN_SIGNING" == "true" ]]; then echo "Windows signing: on (signer must contain: $WIN_SIGN_SUBJECT)"; else echo "Windows signing: off"; fi
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -89,6 +121,39 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
+      # signtool loads the Artifact Signing dlib from this NuGet package. Pinned by version and
+      # SHA-256 (the same bytes nuget.org's catalog hash describes), so a replaced package fails here.
+      # It runs before the build so a bad download fails in seconds, not after it.
+      - name: Install the Artifact Signing dlib
+        if: env.HAS_WIN_SIGNING == 'true'
+        shell: pwsh
+        env:
+          DLIB_VERSION: '1.0.151'
+          DLIB_SHA256: '35375a4bc4e1102da729fc3d8d9925f774c3baae6b8b7ff6398d948ca9ab0d8a'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $id = 'microsoft.artifactsigning.client'
+          # Expand-Archive accepts only a .zip name; a .nupkg is a zip.
+          $pkg = Join-Path $env:RUNNER_TEMP "$id.$env:DLIB_VERSION.zip"
+          $dir = Join-Path $env:RUNNER_TEMP 'artifact-signing-client'
+          Invoke-WebRequest -UseBasicParsing -Uri "https://api.nuget.org/v3-flatcontainer/$id/$env:DLIB_VERSION/$id.$env:DLIB_VERSION.nupkg" -OutFile $pkg
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $pkg).Hash.ToLowerInvariant()
+          if ($hash -ne $env:DLIB_SHA256) { Write-Output "::error::$id $env:DLIB_VERSION has SHA-256 $hash, expected $env:DLIB_SHA256"; exit 1 }
+          Expand-Archive -LiteralPath $pkg -DestinationPath $dir -Force
+          # x64, because signtool can only load a dlib of its own architecture (Gradle uses the x64 signtool).
+          $dlib = Join-Path $dir 'bin\x64\Azure.CodeSigning.Dlib.dll'
+          if (-not (Test-Path -LiteralPath $dlib -PathType Leaf)) { Write-Output "::error::$dlib is missing from the package"; exit 1 }
+          # Since 1.0.147 the dlib runs on .NET 10 (bin/x64/Azure.CodeSigning.Dlib.runtimeconfig.json);
+          # windows-latest ships it. Fail here, not as a bare load error inside signtool.
+          $runtimes = & dotnet --list-runtimes
+          if (-not ($runtimes | Where-Object { $_ -match '^Microsoft\.NETCore\.App (1[0-9]|[2-9][0-9])\.' })) {
+            Write-Output "::error::the dlib needs the .NET 10 runtime or newer (it rolls forward to later majors); this runner has:"; $runtimes; exit 1
+          }
+          $sig = Get-AuthenticodeSignature -LiteralPath $dlib
+          Write-Output "dlib $env:DLIB_VERSION at $dlib; Authenticode $($sig.Status), signer $($sig.SignerCertificate.Subject)"
+          "WIN_SIGN_DLIB=$dlib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       # GraalVM 25 Community is auto-provisioned by Gradle's foojay toolchain resolver.
       - name: Build and test
         shell: bash
@@ -97,6 +162,81 @@ jobs:
           -PappVersion="$V"
           -PserverBaseUrl="$SERVER_BASE_URL"
           :app:test :updater:test :updater-ui:test :shared:test :packaging:releaseWindowsX64
+
+      # The Azure login comes after the long build, just before the signing call below: the GitHub
+      # OIDC token it is based on expires within minutes, and the Azure CLI needs it again to get the
+      # token for the signing service (Azure/login#180, AADSTS700024).
+      - name: Azure login (OIDC)
+        if: env.HAS_WIN_SIGNING == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          # The app's only role is the data-plane signer role on the certificate profile, which
+          # may not make any subscription visible to it; signing needs only a tenant token.
+          allow-no-subscriptions: true
+
+      # Fetches the signing-service token at once, while the OIDC token is fresh. The Azure CLI
+      # caches it (about an hour), and the dlib's AzureCliCredential asks the CLI for exactly this
+      # resource. Also fails early, with the CLI's message, if the login cannot get a token at all.
+      - name: Get the signing-service token
+        if: env.HAS_WIN_SIGNING == 'true'
+        shell: bash
+        run: az account get-access-token --resource https://codesigning.azure.net --output none
+
+      # Signs in a second Gradle call: native-image, jlink and the tests are up to date from the step
+      # above, so signWindowsBinaries runs minutes after the login, and the zips, installed.json,
+      # .sha256 sidecars and manifest are rebuilt from the signed files. Without the secrets this step
+      # is skipped and the build above is exactly the unsigned build it always was.
+      - name: Sign and repackage
+        if: env.HAS_WIN_SIGNING == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(-PwinSign=true -PwinSignDlib="$WIN_SIGN_DLIB" -PwinSignSubject="$WIN_SIGN_SUBJECT")
+          ./gradlew --console=plain \
+            -PappVersion="$V" \
+            -PserverBaseUrl="$SERVER_BASE_URL" \
+            "${ARGS[@]}" \
+            :packaging:releaseWindowsX64
+
+      # Independent of Gradle's own check: reads the signatures back out of the zips that ship.
+      - name: Verify signatures in the release zips
+        if: env.HAS_WIN_SIGNING == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $release = Join-Path $env:GITHUB_WORKSPACE "packaging/build/release/$env:V"
+          $out = Join-Path $env:RUNNER_TEMP 'verify-signatures'
+          Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive -LiteralPath (Join-Path $release 'install-recita-windows-x64.zip') -DestinationPath (Join-Path $out 'install')
+          Expand-Archive -LiteralPath (Join-Path $release 'ffmpeg-windows-x86_64.zip') -DestinationPath (Join-Path $out 'ffmpeg')
+          $files = @(
+            (Join-Path $out 'install/recita.exe'),
+            (Join-Path $out 'install/native/ffmpeg/windows-x86_64/ffmpeg.exe'),
+            (Join-Path $out 'ffmpeg/ffmpeg.exe')
+          )
+          $bad = 0
+          foreach ($f in $files) {
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Write-Output "::error::$f is missing"; $bad++; continue }
+            $s = Get-AuthenticodeSignature -LiteralPath $f
+            $signer = "$($s.SignerCertificate.Subject)"
+            Write-Output "$f : $($s.Status), signer '$signer', timestamped by '$($s.TimeStamperCertificate.Subject)'"
+            if ($s.Status -ne 'Valid') { Write-Output "::error::$f signature status is $($s.Status), not Valid"; $bad++ }
+            if ($null -eq $s.TimeStamperCertificate) { Write-Output "::error::$f has no timestamp"; $bad++ }
+            if (-not $signer.Contains($env:WIN_SIGN_SUBJECT.Trim())) { Write-Output "::error::$f signer '$signer' does not contain WINDOWS_SIGN_SUBJECT"; $bad++ }
+          }
+          if ($bad -gt 0) { exit 1 }
+
+      # azure/login's post step clears the login too; this one does not depend on that action's
+      # defaults, and never fails the job.
+      - name: Azure logout
+        if: always() && env.HAS_WIN_SIGNING == 'true'
+        shell: bash
+        run: |
+          az logout 2>/dev/null || true
+          az account clear 2>/dev/null || true
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
