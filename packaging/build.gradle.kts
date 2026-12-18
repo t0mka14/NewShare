@@ -165,6 +165,310 @@ val jlinkRuntime = tasks.register<JlinkRuntimeTask>("jlinkRuntime") {
 }
 
 // --------------------------------------------------------------------------------------
+// Windows code signing (docs/SPEC-windows-signing.md): Authenticode through Azure Artifact Signing
+// (formerly Trusted Signing), opt-in with -PwinSign=true, like -PmacSignIdentity on the Mac.
+//
+//   -PwinSign=true             sign recita.exe and ffmpeg.exe (default false: nothing changes)
+//   -PwinSignDlib=<path>       Azure.CodeSigning.Dlib.dll, x64, from the NuGet package
+//                              Microsoft.ArtifactSigning.Client (required with winSign)
+//   -PwinSignMetadata=<path>   the dlib's metadata JSON (default packaging/windows/artifact-signing-metadata.json)
+//   -PwinSignTool=<path>       signtool.exe (default: the newest Windows 10 SDK x64 signtool;
+//                              the dlib needs SDK 10.0.22621.755 or later, the 20348 SDK fails)
+//   -PwinSignSubject=<text>    optional: fail unless the signer certificate subject contains this
+//                              (optional for local builds; CI always passes it)
+//
+// The dlib authenticates through DefaultAzureCredential, so the Azure login (in CI: azure/login with
+// OIDC) must already be in place; no credential passes through Gradle.
+// --------------------------------------------------------------------------------------
+
+val winSign: Boolean = providers.gradleProperty("winSign").map { it.trim().toBoolean() }.getOrElse(false)
+
+// signtool exists only on Windows, and the binaries to sign are only built there. Fail during
+// configuration, before any minutes of jlink/native-image, rather than ship a build the caller
+// believed was signed.
+if (winSign && !hostIsWindows) {
+    throw GradleException(
+        "-PwinSign=true signs Windows binaries with signtool and needs a Windows host " +
+            "(this host is '${System.getProperty("os.name")}'). Leave it off for Linux and macOS builds."
+    )
+}
+
+/**
+ * The newest `signtool.exe` of an installed Windows 10/11 SDK, or null. Version directories
+ * (`10.0.22621.0`, ...) are compared numerically: a string sort would put `10.0.9` after `10.0.22621`.
+ * The x64 build, because the Artifact Signing dlib is x64 and signtool can only load a dlib of its
+ * own architecture.
+ */
+fun findWindowsSdkSigntool(): String? {
+    val programFilesX86 = System.getenv("ProgramFiles(x86)") ?: "C:\\Program Files (x86)"
+    val bin = File(programFilesX86, "Windows Kits/10/bin")
+    fun versionKey(name: String): List<Int> = name.split('.').map { it.toIntOrNull() ?: -1 }
+    val comparator = Comparator<List<Int>> { a, b ->
+        (0 until maxOf(a.size, b.size)).asSequence()
+            .map { (a.getOrElse(it) { 0 }).compareTo(b.getOrElse(it) { 0 }) }
+            .firstOrNull { it != 0 } ?: 0
+    }
+    return bin.listFiles().orEmpty()
+        .filter { it.isDirectory && Regex("""^\d+(\.\d+)+$""").matches(it.name) }
+        .sortedWith(compareBy(comparator) { versionKey(it.name) })
+        .reversed()
+        .map { it.resolve("x64/signtool.exe") }
+        .firstOrNull { it.isFile }
+        ?.absolutePath
+}
+
+/**
+ * Base of the two Windows tasks below. The helper lives in the class, not at script level: a task
+ * class that calls a script-level function becomes an inner class of the script, which Gradle
+ * cannot instantiate.
+ */
+abstract class WindowsToolTask : DefaultTask() {
+    @get:Inject abstract val execOps: ExecOperations
+
+    /**
+     * Runs a tool; returns its exit code and combined output. Never throws on a non-zero exit.
+     * Decoded as UTF-8; signtool writes in the console's OEM code page, so a non-ASCII character
+     * in its output (logged only, never parsed) may come out garbled.
+     */
+    protected fun runCapturing(command: List<String>, env: Map<String, String> = emptyMap()): Pair<Int, String> {
+        val out = java.io.ByteArrayOutputStream()
+        val result = execOps.exec {
+            commandLine(command)
+            environment(env)
+            standardOutput = out
+            errorOutput = out
+            isIgnoreExitValue = true
+        }
+        return result.exitValue to out.toString(Charsets.UTF_8)
+    }
+
+    /**
+     * Runs a PowerShell [script]; returns exit code, stdout and stderr (kept apart, so that stray
+     * error or progress records cannot be mistaken for result lines). Values such as file paths go
+     * in through [env], never into the script text.
+     *
+     * The script travels as `-EncodedCommand` (Base64 of UTF-16LE, which is what PowerShell
+     * decodes), not `-Command`: Java on Windows quotes an argument containing spaces without
+     * escaping the double quotes inside it, and powershell.exe would then strip them from the script.
+     * The preamble makes any error terminating, makes it end the process with exit 1 rather than 0,
+     * and fixes the output encoding to UTF-8 without a byte-order mark, which is how the output is
+     * decoded here.
+     */
+    protected fun runPowerShell(script: String, env: Map<String, String>): Triple<Int, String, String> {
+        val full = "\$ErrorActionPreference = 'Stop'; \$ProgressPreference = 'SilentlyContinue'; " +
+            "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding \$false; " +
+            "try { $script } catch { [Console]::Error.WriteLine(\$_.ToString()); exit 1 }"
+        val encoded = java.util.Base64.getEncoder().encodeToString(full.toByteArray(Charsets.UTF_16LE))
+        val out = java.io.ByteArrayOutputStream()
+        val err = java.io.ByteArrayOutputStream()
+        val result = execOps.exec {
+            commandLine("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-EncodedCommand", encoded)
+            environment(env)
+            standardOutput = out
+            errorOutput = err
+            isIgnoreExitValue = true
+        }
+        // Strip a byte-order mark anyway: U+FEFF is not whitespace, so trim() would leave it on the
+        // first `key=value` line and the parser would not find that key.
+        fun decode(bytes: java.io.ByteArrayOutputStream) = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+        return Triple(result.exitValue, decode(out), decode(err))
+    }
+}
+
+/**
+ * Signs `recita.exe` and `ffmpeg.exe` with Azure Artifact Signing and verifies them.
+ *
+ * It signs **copies** in its own output directory: signing native-image's or unpackVideoNatives'
+ * output in place would change another task's output, which Gradle would then see as stale and
+ * rebuild (unsigned). stageInstallDir and packageFfmpegZip take the two files from here instead.
+ *
+ * The dlib and metadata paths are tracked as files that may be missing (`@InputFiles`), so that a
+ * wrong path fails here with a message naming the property rather than in Gradle's input checks;
+ * their content is still part of the up-to-date check (a new dlib or another profile re-signs).
+ *
+ * Never cached: a signature carries a timestamp and depends on an Azure login, so it must not be
+ * restored from a build cache populated by another machine or identity.
+ */
+@DisableCachingByDefault(because = "Signatures are timestamped and depend on the Azure login")
+abstract class SignWindowsBinariesTask : WindowsToolTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val recitaExe: RegularFileProperty
+
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val ffmpegExe: RegularFileProperty
+
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val dlib: ConfigurableFileCollection
+
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val metadata: ConfigurableFileCollection
+
+    /** Empty when -PwinSignDlib is not set; kept separately so the error can say so. */
+    @get:Input abstract val dlibPath: Property<String>
+
+    @get:Input abstract val metadataPath: Property<String>
+
+    /** Empty when neither -PwinSignTool is set nor an SDK signtool was found. */
+    @get:Input abstract val signtool: Property<String>
+
+    @get:Input @get:Optional abstract val expectedSubject: Property<String>
+
+    @get:Input abstract val timestampUrl: Property<String>
+
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @get:Inject abstract val fsOps: FileSystemOperations
+
+    @TaskAction
+    fun sign() {
+        if (dlibPath.get().isBlank()) {
+            throw GradleException("-PwinSign=true needs -PwinSignDlib=<absolute path to Azure.CodeSigning.Dlib.dll> " +
+                "(x64, from the NuGet package Microsoft.ArtifactSigning.Client)")
+        }
+        val dlibFile = File(dlibPath.get())
+        if (!dlibFile.isFile) throw GradleException("-PwinSignDlib does not name a file: $dlibFile")
+        val metadataFile = File(metadataPath.get())
+        if (!metadataFile.isFile) throw GradleException("-PwinSignMetadata does not name a file: $metadataFile")
+        val parsed = runCatching { groovy.json.JsonSlurper().parse(metadataFile) as Map<*, *> }.getOrElse {
+            throw GradleException("$metadataFile is not a JSON object: ${it.message}")
+        }
+        listOf("Endpoint", "CodeSigningAccountName", "CertificateProfileName").forEach { key ->
+            if ((parsed[key] as? String).isNullOrBlank()) throw GradleException("$metadataFile has no \"$key\"")
+        }
+        val tool = signtool.get()
+        if (tool.isBlank()) {
+            throw GradleException("No signtool.exe found under Windows Kits\\10\\bin\\<version>\\x64; install the " +
+                "Windows SDK or pass -PwinSignTool=<path to signtool.exe>")
+        }
+        if (!File(tool).isFile) throw GradleException("-PwinSignTool does not name a file: $tool")
+        logger.lifecycle("Windows signing: signtool {}, profile {} / {} at {}", tool,
+            parsed["CodeSigningAccountName"], parsed["CertificateProfileName"], parsed["Endpoint"])
+
+        val dir = outputDir.get().asFile
+        fsOps.delete { delete(dir) }
+        dir.mkdirs()
+        val targets = listOf(recitaExe.get().asFile to "recita.exe", ffmpegExe.get().asFile to "ffmpeg.exe").map { (source, name) ->
+            dir.resolve(name).also { target ->
+                java.nio.file.Files.copy(source.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                target.setWritable(true)
+            }
+        }
+
+        // One call for both files: one Azure authentication, one round of signing requests.
+        val (signExit, signOutput) = runCapturing(
+            listOf(tool, "sign", "/v", "/debug", "/fd", "SHA256", "/tr", timestampUrl.get(), "/td", "SHA256",
+                "/dlib", dlibFile.absolutePath, "/dmdf", metadataFile.absolutePath) + targets.map { it.absolutePath }
+        )
+        logger.lifecycle(signOutput.trim())
+        // Exit 2 means "completed with warnings"; a warning while signing a release is still a failure.
+        if (signExit == 2) throw GradleException("signtool sign exited 2 (completed with warnings); its output is above")
+        if (signExit != 0) throw GradleException("signtool sign failed (exit $signExit); its output is above")
+
+        targets.forEach { file ->
+            val (verifyExit, verifyOutput) = runCapturing(listOf(tool, "verify", "/pa", "/v", file.absolutePath))
+            logger.lifecycle(verifyOutput.trim())
+            if (verifyExit == 2) throw GradleException("signtool verify /pa exited 2 (completed with warnings) for ${file.name}; its output is above")
+            if (verifyExit != 0) throw GradleException("signtool verify /pa failed for ${file.name} (exit $verifyExit); its output is above")
+
+            // signtool's text output is meant for people; PowerShell gives the signer and the
+            // timestamper as fields. The path travels in the environment, so no quoting is involved.
+            val (psExit, psOutput, psError) = runPowerShell(
+                "\$s = Get-AuthenticodeSignature -LiteralPath \$env:RECITA_SIGNED_FILE; " +
+                    "Write-Output ('status=' + \$s.Status); " +
+                    "Write-Output ('signer=' + \$s.SignerCertificate.Subject); " +
+                    "Write-Output ('timestamper=' + \$s.TimeStamperCertificate.Subject)",
+                env = mapOf("RECITA_SIGNED_FILE" to file.absolutePath),
+            )
+            val fields = psOutput.lines().mapNotNull { line ->
+                line.trim().split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1].trim() }
+            }.toMap()
+            if (psExit != 0 || fields["status"] == null) {
+                throw GradleException("Get-AuthenticodeSignature failed for ${file.name} (exit $psExit):\n$psOutput$psError")
+            }
+            val signer = fields["signer"].orEmpty()
+            logger.lifecycle("{}: signature {}, signer \"{}\", timestamped by \"{}\"",
+                file.name, fields["status"], signer, fields["timestamper"])
+            check(fields["status"] == "Valid") { "${file.name}: Authenticode status is ${fields["status"]}, not Valid" }
+            check(fields["timestamper"].orEmpty().isNotBlank()) { "${file.name} carries no timestamp countersignature" }
+            expectedSubject.orNull?.takeIf { it.isNotBlank() }?.let { expected ->
+                check(signer.contains(expected)) {
+                    "${file.name} is signed by \"$signer\", which does not contain -PwinSignSubject \"$expected\""
+                }
+            }
+        }
+        logger.lifecycle("Windows signing: signed and verified {}", targets.joinToString { it.name })
+    }
+}
+
+val signWindowsBinaries = tasks.register<SignWindowsBinariesTask>("signWindowsBinaries") {
+    group = "recita packaging"
+    description = "Windows host, -PwinSign=true: Authenticode-signs copies of recita.exe and ffmpeg.exe in build/win-signed."
+    recitaExe.set(layout.file(provider { updaterBinary.singleFile }))
+    ffmpegExe.set(layout.file(provider { videoNatives.singleFile.resolve("$platformToken/$ffmpegFileName") }))
+    dependsOn(updaterBinary, videoNatives)
+    val dlibProperty = providers.gradleProperty("winSignDlib").map { it.trim() }.orElse("")
+    // The default metadata also sets "ExcludeCredentials" to every DefaultAzureCredential source
+    // except AzureCliCredential. CI authenticates with azure/login (OIDC), which leaves an Azure
+    // CLI login; GitHub's runners are Azure VMs, where the managed-identity (IMDS) probe can stall
+    // or find a runner identity that is not ours. JSON has no comments, so the reason lives here.
+    val metadataProperty = providers.gradleProperty("winSignMetadata").map { file(it.trim()).absolutePath }
+        .orElse(file("windows/artifact-signing-metadata.json").absolutePath)
+    dlibPath.set(dlibProperty)
+    metadataPath.set(metadataProperty)
+    dlib.from(dlibProperty.map { path -> if (path.isBlank()) emptyList() else listOf(File(path)) })
+    metadata.from(metadataProperty.map { File(it) })
+    signtool.set(providers.gradleProperty("winSignTool").map { it.trim() }
+        .orElse(provider { findWindowsSdkSigntool() ?: "" }))
+    expectedSubject.set(providers.gradleProperty("winSignSubject").map { it.trim() })
+    timestampUrl.set("http://timestamp.acs.microsoft.com")
+    outputDir.set(layout.buildDirectory.dir("win-signed"))
+}
+
+val signedRecitaExe: Provider<RegularFile> = signWindowsBinaries.flatMap { it.outputDir.file("recita.exe") }
+val signedFfmpegExe: Provider<RegularFile> = signWindowsBinaries.flatMap { it.outputDir.file("ffmpeg.exe") }
+
+/**
+ * Report only: lists every `.exe`/`.dll` in the jlink runtime without a valid Authenticode
+ * signature. The spec leaves the Temurin runtime unsigned on the assumption that Eclipse already
+ * signed it; this task shows whether that holds after jlink. It never fails the build.
+ */
+abstract class CheckWindowsRuntimeSignaturesTask : WindowsToolTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val runtimeDir: DirectoryProperty
+
+    @TaskAction
+    fun report() {
+        val root = runtimeDir.get().asFile
+        try {
+            val (exit, output, error) = runPowerShell(
+                "Get-ChildItem -LiteralPath \$env:RECITA_RUNTIME_DIR -Recurse -File | " +
+                    "Where-Object { \$_.Extension -in '.exe','.dll' } | ForEach-Object { " +
+                    "\$s = Get-AuthenticodeSignature -LiteralPath \$_.FullName; " +
+                    "Write-Output ('' + \$s.Status + '|' + \$s.SignerCertificate.Subject + '|' + \$_.FullName) }",
+                env = mapOf("RECITA_RUNTIME_DIR" to root.absolutePath),
+            )
+            if (exit != 0) {
+                logger.warn("Runtime signature check could not run (powershell exit {}):\n{}{}", exit, output, error)
+                return
+            }
+            val rows = output.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                .mapNotNull { line -> line.split('|', limit = 3).takeIf { it.size == 3 } }
+            val unsigned = rows.filter { it[0] != "Valid" }
+            unsigned.forEach { (status, _, path) ->
+                logger.warn("Runtime binary without a valid signature ({}): {}", status, File(path).relativeTo(root).path)
+            }
+            val signers = rows.filter { it[0] == "Valid" }.map { it[1] }.toSortedSet()
+            logger.lifecycle("Runtime signatures: {} of {} .exe/.dll files have a valid signature, {} do not; signers: {}",
+                rows.size - unsigned.size, rows.size, unsigned.size, signers.ifEmpty { listOf("none") }.joinToString("; "))
+        } catch (failure: Exception) {
+            logger.warn("Runtime signature check could not run: {}", failure.message)
+        }
+    }
+}
+
+val checkWindowsRuntimeSignatures = tasks.register<CheckWindowsRuntimeSignaturesTask>("checkWindowsRuntimeSignatures") {
+    group = "recita packaging"
+    description = "Windows host: reports .exe/.dll files in the jlink runtime without a valid Authenticode signature (never fails)."
+    runtimeDir.set(jlinkRuntime.flatMap { it.runtimeDir })
+}
+
+// --------------------------------------------------------------------------------------
 // The install layout
 // --------------------------------------------------------------------------------------
 
@@ -253,7 +557,8 @@ val stageInstallDir = tasks.register<Sync>("stageInstallDir") {
     description = "Assembles the §9 install layout for $installBundleToken under build/install/$installBundleToken."
     into(layout.buildDirectory.dir("install/$installBundleToken"))
 
-    from(updaterBinary) { if (!hostIsWindows) filePermissions { unix("0755") } }  // -> recita[.exe]
+    // -> recita[.exe]; with -PwinSign=true the signed copy (signWindowsBinaries), never the original.
+    if (winSign) from(signedRecitaExe) else from(updaterBinary) { if (!hostIsWindows) filePermissions { unix("0755") } }
     from(generateUpdaterProperties)                           // -> updater.properties
     from(generateInstalledState)                              // -> installed.json
     from(jlinkRuntime.flatMap { it.runtimeDir }) {
@@ -271,8 +576,10 @@ val stageInstallDir = tasks.register<Sync>("stageInstallDir") {
     from(videoNatives) {
         into("native/ffmpeg")
         include("$platformToken/**")
+        if (winSign) exclude("$platformToken/$ffmpegFileName")
         if (!hostIsWindows) eachFile { permissions { unix(if (file.canExecute()) "0755" else "0644") } }
     }
+    if (winSign) from(signedFfmpegExe) { into("native/ffmpeg/$platformToken") }
 
     doFirst {
         // Defensive: an install staged before the permission mapping above still holds read-only
@@ -448,7 +755,11 @@ val packageFfmpegZip = tasks.register<Zip>("packageFfmpegZip") {
     destinationDirectory.set(releaseDir)
     isReproducibleFileOrder = true
     isPreserveFileTimestamps = false
-    from(provider { videoNatives.singleFile.resolve(platformToken) })
+    from(provider { videoNatives.singleFile.resolve(platformToken) }) {
+        // With -PwinSign=true the signed copy replaces ffmpeg.exe; the libraries stay as they are.
+        if (winSign) exclude(ffmpegFileName)
+    }
+    if (winSign) from(signedFfmpegExe)
     dependsOn(videoNatives)
     doLast { assertRootEntries(archiveFile.get().asFile, mustContain = ffmpegFileName, forbiddenPrefix = "$platformToken/") }
 }
@@ -1110,6 +1421,9 @@ requireHost("releaseLinuxX64", "Linux", hostIsLinux)
 requireHost("releaseWindowsX64", "Windows", hostIsWindows)
 // Every Mac task, not only the aggregate: staging on another host would put that host's
 // binaries into a "macosx-arm64" bundle.
+// signtool and PowerShell exist only on Windows (-PwinSign=true on another host already failed above).
+requireHost("signWindowsBinaries", "Windows", hostIsWindows)
+requireHost("checkWindowsRuntimeSignatures", "Windows", hostIsWindows)
 listOf("releaseMacosArm64", "stageMacApp", "signMacApp", "packageMacBundleZip", "packageMacDmg").forEach {
     requireHost(it, "macOS on Apple Silicon", hostIsMac && hostIsArm64)
 }
@@ -1130,6 +1444,8 @@ val releaseWindowsX64 = tasks.register("releaseWindowsX64") {
     group = "recita packaging"
     description = "Windows host only: builds build/release/<version>/{app-windows-x86_64.zip,install-recita-windows-x64.zip} + sidecars (needs MSVC for recita.exe)."
     dependsOn(releaseChecksums)
+    // Signed builds also report whether the jlink'd Temurin runtime already carries signatures.
+    if (winSign) dependsOn(checkWindowsRuntimeSignatures)
 }
 
 // --------------------------------------------------------------------------------------
